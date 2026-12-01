@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // Handler is the core function product code implements.
@@ -75,6 +77,16 @@ type RunOptions struct {
 	// finish reason, latency — which suits production data with PII or compliance
 	// sensitivity. Turn it on while developing, where it makes debugging easier.
 	CaptureContent bool
+
+	// AgentName names the agent on the turn span (gen_ai.agent.name and the span name
+	// "invoke_agent <name>"). Empty leaves the span name as "invoke_agent".
+	AgentName string
+
+	// SpanAttributes are copied onto every span the turn starts: the turn, its steps,
+	// its model calls and its tool calls. Use it for the dimensions a trace backend
+	// should filter on, such as user, tenant, mode or build version. See
+	// WithSpanAttributes for adding more from inside a handler.
+	SpanAttributes []attribute.KeyValue
 }
 
 // Run executes one agent.
@@ -107,12 +119,15 @@ func Run(ctx context.Context, h Handler, opts RunOptions) (*Turn, error) {
 		turnIdx = uint64(len(opts.History))
 	}
 	state := newTurnState(turnIdx, opts.ConversationID, opts.Sinks, opts.OnSinkErr, opts.StrictSink, opts.Metadata, opts.CaptureContent)
+	state.agentName = opts.AgentName
 	root := newTurnRoot(state)
 
 	// OTel: start the Turn root span. The ctx the handler receives carries the span, so
 	// child spans started by a Step, by StreamLLMToStep, or inside runOneTool nest under
 	// it. Without OTel configured it is the noop tracer, which costs nothing.
-	turnCtx, turnSpan := startTurnSpan(ctx, state)
+	ctx = WithSpanAttributes(ctx, turnIdentityAttributes(state)...)
+	ctx = WithSpanAttributes(ctx, opts.SpanAttributes...)
+	turnCtx, turnSpan := startTurnSpan(ctx, state, opts.Input)
 	turnCtx = withUsageScope(turnCtx, root.underlyingScope())
 
 	handlerErr := h(turnCtx, root, opts.History, opts.Input)

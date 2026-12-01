@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/tools/web"
 	"github.com/loomagent/loom/tools/web/sourcedate"
 )
@@ -64,7 +65,7 @@ type Option func(*Client)
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *Client) {
 		if client != nil {
-			c.http = client
+			c.http = loom.TracingHTTPClient(client)
 		}
 	}
 }
@@ -133,7 +134,7 @@ func New(apiKey string, options ...Option) *Client {
 		apiKey = strings.TrimSpace(os.Getenv("UNIFUNCS_API_KEY"))
 	}
 	c := &Client{
-		apiKey: apiKey, http: &http.Client{}, endpoint: defaultEndpoint,
+		apiKey: apiKey, http: loom.TracingHTTPClient(nil), endpoint: defaultEndpoint,
 		timeout: defaultTimeout, maxRetries: defaultMaxRetries,
 		retryDelay: defaultRetryDelay, maxRetryDelay: defaultMaxDelay,
 		limiter: &limiter{interval: defaultInterval},

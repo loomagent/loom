@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/loomagent/loom"
 	"github.com/volcengine/volcengine-go-sdk/service/arkruntime"
 	arkmodel "github.com/volcengine/volcengine-go-sdk/service/arkruntime/model"
 	arkutils "github.com/volcengine/volcengine-go-sdk/service/arkruntime/utils"
@@ -63,7 +64,7 @@ func withUsageTransport(apiKey string, opts []arkruntime.ConfigOption) []arkrunt
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	client.Transport = usageTransport{base: base}
+	client.Transport = loom.TracingTransport(usageTransport{base: base})
 	return append(opts, arkruntime.WithHTTPClient(&client))
 }
 

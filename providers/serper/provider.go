@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/tools/web"
 )
 
@@ -34,7 +35,7 @@ type Option func(*Client)
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *Client) {
 		if client != nil {
-			c.http = client
+			c.http = loom.TracingHTTPClient(client)
 		}
 	}
 }
@@ -63,7 +64,7 @@ var _ web.WebSearcher = (*Client)(nil)
 func New(apiKey string, options ...Option) *Client {
 	c := &Client{
 		apiKey:   strings.TrimSpace(apiKey),
-		http:     &http.Client{Timeout: 30 * time.Second},
+		http:     loom.TracingHTTPClient(&http.Client{Timeout: 30 * time.Second}),
 		endpoint: defaultEndpoint,
 	}
 	for _, option := range options {

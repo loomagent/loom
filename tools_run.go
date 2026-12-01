@@ -128,7 +128,7 @@ func runOneTool(
 		}
 		// OTel: an unregistered tool still gets a span, marked Error, so a trace UI can
 		// show this class of failure
-		_, toolSpan := startToolSpan(ctx, call, captureContent)
+		_, toolSpan := startToolSpan(ctx, call, nil, captureContent)
 		finalizeToolSpan(toolSpan, "", captureContent, fmt.Errorf("%s", toolErr.Message))
 		_ = w.WriteToolResult(ctx, label, ToolResult{
 			CallID:   call.ID,
@@ -141,7 +141,11 @@ func runOneTool(
 	// 3. invoke, then write the tool_result. The whole invoke runs inside the tool
 	// span, so any child span a tool starts nests below it; see the loomtools/*
 	// implementations
-	toolCtx, toolSpan := startToolSpan(ctx, call, captureContent)
+	var toolInfo *ToolInfo
+	if info, infoErr := tool.Info(ctx); infoErr == nil {
+		toolInfo = info
+	}
+	toolCtx, toolSpan := startToolSpan(ctx, call, toolInfo, captureContent)
 	output, invokeErr := tool.Invoke(toolCtx, call.Arguments)
 	finalizeToolSpan(toolSpan, output, captureContent, invokeErr)
 

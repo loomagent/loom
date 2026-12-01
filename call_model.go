@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"go.opentelemetry.io/otel/attribute"
 )
 
 const internalFailoverAttemptLimit uint64 = 8
@@ -149,6 +151,7 @@ func callModelOnce(ctx context.Context, purpose string, model ChatModel, req Cha
 	ctx = prepareInvocation(ctx, info, false)
 	displayName := model.Name()
 	llmCtx, span := startLLMSpan(ctx, model, req, purpose, captureContent)
+	span.SetAttributes(attribute.Bool(attrGenAIRequestIsStream, false))
 	resp, err := ObserveChat(llmCtx, info, func(callCtx context.Context) (*ChatResponse, error) { return model.Chat(callCtx, req) }, WithObservedRequest(req))
 	finalizeLLMSpan(span, resp, captureContent, err)
 	if resp != nil && nonZeroUsage(resp.Usage) {
