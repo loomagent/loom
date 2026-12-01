@@ -35,6 +35,9 @@ type turnState struct {
 	// from RunOptions.CaptureContent.
 	captureContent bool
 
+	// agentName comes from RunOptions.AgentName and names the turn span.
+	agentName string
+
 	// ===== Mutable fields, guarded by mu =====
 
 	// closeReason: nil means still running, non-nil means sealed. Once set, Status derives

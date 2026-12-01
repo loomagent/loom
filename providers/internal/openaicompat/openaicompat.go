@@ -446,9 +446,9 @@ func Client(apiKey, baseURL string, httpClient *http.Client, requestHeaders map[
 		option.WithBaseURL(baseURL),
 		option.WithMaxRetries(0),
 	}
-	if httpClient != nil {
-		options = append(options, option.WithHTTPClient(httpClient))
-	}
+	// Every exchange is recorded on the active loom span, credentials masked; without a
+	// recording span the wrapper is a pass-through.
+	options = append(options, option.WithHTTPClient(loom.TracingHTTPClient(httpClient)))
 	for key, value := range headers {
 		options = append(options, option.WithHeader(key, value))
 	}

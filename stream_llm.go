@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 )
 
 // StreamLLMToStep bridges a streaming LLM response to Writer output:
@@ -64,8 +65,10 @@ func StreamLLMToStep(
 		captureContent = sa.underlyingScope().state.captureContent
 	}
 	llmCtx, llmSpan := startLLMSpan(ctx, model, req, purpose, captureContent)
+	llmStarted := time.Now()
 
 	stream, err := ObserveStream(llmCtx, info, func(callCtx context.Context) (Stream, error) { return model.Stream(callCtx, req) }, WithObservedRequest(req))
+	stream = traceStream(stream, llmSpan, llmStarted)
 	if err != nil {
 		finalizeLLMSpan(llmSpan, nil, captureContent, err)
 		return nil, err

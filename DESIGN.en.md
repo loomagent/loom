@@ -330,9 +330,18 @@ type RunOptions struct {
 
     OnSinkErr      func(Sink, error) // nil by default, which swallows silently
     StrictSink     bool              // true = any sink failure fails the Turn at once
-    CaptureContent bool              // whether prompts, completions and the like go to spans
+    CaptureContent bool              // whether each model call's full input/output/reasoning and tool args/results go to spans (untruncated)
+    AgentName      string            // names the turn span "invoke_agent <name>" and gen_ai.agent.name
+    SpanAttributes []attribute.KeyValue // copied onto every span of the turn (user, tenant, version, ...)
 }
 ```
+
+Spans follow the OTel GenAI conventions plus Alibaba Cloud's `gen_ai.span.kind`:
+`invoke_agent` (AGENT) → `react <label>` (STEP) → `chat <model>` (LLM) / `execute_tool <name>` (TOOL);
+every span carries `gen_ai.conversation.id`, `gen_ai.session.id` and `loom.turn.index`. The built-in
+providers' HTTP clients go through `TracingTransport`, which records each request's method, URL,
+status and request/response headers as a span event, credentials masked to their first and last four
+characters.
 
 There is no Tracer field: OTel goes through the SDK's global TracerProvider, which is the
 noop tracer until you configure one.
