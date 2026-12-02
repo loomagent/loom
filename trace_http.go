@@ -1,10 +1,13 @@
 package loom
 
 import (
+	"context"
 	jsonv2 "encoding/json/v2"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
@@ -32,10 +35,11 @@ func TracingTransport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	if _, ok := base.(*tracingTransport); ok {
+	switch base.(type) {
+	case *tracingTransport, deadlineTransport:
 		return base
 	}
-	return &tracingTransport{otelhttp.NewTransport(
+	return &tracingTransport{base: base, otel: otelhttp.NewTransport(
 		headerRecorder{base},
 		otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()),
 		otelhttp.WithFilter(func(r *http.Request) bool { return trace.SpanFromContext(r.Context()).IsRecording() }),
@@ -45,18 +49,84 @@ func TracingTransport(base http.RoundTripper) http.RoundTripper {
 // TracingHTTPClient returns a copy of client whose transport is wrapped with
 // TracingTransport. A nil client yields a fresh client with no timeout of its own, the
 // same as http.DefaultClient.
+//
+// A client Timeout is moved onto each request as a context deadline that lasts until
+// the response body is closed, the deadline passes, or a read fails. net/http only
+// trusts its own Transport to honour the context; around any other RoundTripper it
+// enforces Client.Timeout with a goroutine per request that lingers until the body is
+// closed, which a caller that drains but never closes the body would keep for the
+// whole timeout. The deadline covers one request rather than a chain of redirects.
 func TracingHTTPClient(client *http.Client) *http.Client {
 	out := &http.Client{}
 	if client != nil {
 		copied := *client
 		out = &copied
 	}
+	if timeout := out.Timeout; timeout > 0 {
+		out.Timeout = 0
+		out.Transport = deadlineTransport{base: TracingTransport(out.Transport), timeout: timeout}
+		return out
+	}
 	out.Transport = TracingTransport(out.Transport)
 	return out
 }
 
-// tracingTransport marks a transport TracingTransport already wrapped.
-type tracingTransport struct{ http.RoundTripper }
+// deadlineTransport gives every request a deadline of timeout, released when the
+// response body is closed or fails.
+type deadlineTransport struct {
+	base    http.RoundTripper
+	timeout time.Duration
+}
+
+func (d deadlineTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(req.Context(), d.timeout)
+	resp, err := d.base.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return resp, err
+	}
+	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnCloseBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		b.cancel()
+	}
+	return n, err
+}
+
+func (b *cancelOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
+}
+
+// tracingTransport is otelhttp around base; it keeps base to reach its
+// CloseIdleConnections, which otelhttp does not forward.
+type tracingTransport struct{ base, otel http.RoundTripper }
+
+func (t *tracingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.otel.RoundTrip(req)
+}
+
+// CloseIdleConnections lets http.Client.CloseIdleConnections reach the base transport.
+func (t *tracingTransport) CloseIdleConnections() { closeIdle(t.base) }
+
+// CloseIdleConnections lets http.Client.CloseIdleConnections reach the base transport.
+func (d deadlineTransport) CloseIdleConnections() { closeIdle(d.base) }
+
+func closeIdle(rt http.RoundTripper) {
+	if c, ok := rt.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
 
 const (
 	attrHTTPRequestHeader  = "http.request.header"

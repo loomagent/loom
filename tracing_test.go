@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -299,5 +303,87 @@ func TestMaskSecretAndRedactURL(t *testing.T) {
 	}
 	if !apiKeyHeaders["authorization"] || !apiKeyHeaders["x-api-key"] || apiKeyHeaders["x-session-token"] {
 		t.Fatal("apiKeyHeaders")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestTracingHTTPClientMovesTimeoutOntoTheRequest(t *testing.T) {
+	var seen context.Context
+	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		seen = r.Context()
+		if r.URL.Path == "/fail" {
+			return nil, errors.New("down")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok")), Request: r}, nil
+	})
+	client := TracingHTTPClient(&http.Client{Transport: base, Timeout: time.Minute})
+	if client.Timeout != 0 {
+		t.Fatal("Client.Timeout must move onto the request")
+	}
+	if TracingHTTPClient(client).Transport != client.Transport || TracingTransport(client.Transport) != client.Transport {
+		t.Fatal("double wrapping")
+	}
+	resp, err := client.Get("http://upstream.test/ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := seen.Deadline(); !ok {
+		t.Fatal("request carries no deadline")
+	}
+	if _, err := io.ReadAll(resp.Body); err != nil || seen.Err() != nil {
+		t.Fatalf("draining the body must not cancel: %v %v", err, seen.Err())
+	}
+	_ = resp.Body.Close()
+	if seen.Err() == nil {
+		t.Fatal("closing the body must release the deadline")
+	}
+	if _, err := client.Get("http://upstream.test/fail"); err == nil || seen.Err() == nil {
+		t.Fatal("a failed request must release the deadline")
+	}
+
+	// A read error releases the deadline too.
+	broken := TracingHTTPClient(&http.Client{Timeout: time.Minute, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		seen = r.Context()
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(iotest.ErrReader(errors.New("reset"))), Request: r}, nil
+	})})
+	resp, err = broken.Get("http://upstream.test/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(resp.Body); err == nil || seen.Err() == nil {
+		t.Fatal("a read error must release the deadline")
+	}
+}
+
+func TestTracingHTTPClientTimeoutStillFires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := TracingHTTPClient(&http.Client{Timeout: time.Second, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})})
+		_, err := client.Get("http://upstream.test/")
+		var netErr interface{ Timeout() bool }
+		if !errors.As(err, &netErr) || !netErr.Timeout() {
+			t.Fatalf("want a timeout error, got %v", err)
+		}
+	})
+}
+
+type idleCounter struct {
+	http.RoundTripper
+	closed int
+}
+
+func (c *idleCounter) CloseIdleConnections() { c.closed++ }
+
+func TestTracingHTTPClientForwardsCloseIdleConnections(t *testing.T) {
+	base := &idleCounter{RoundTripper: http.DefaultTransport}
+	TracingHTTPClient(&http.Client{Transport: base}).CloseIdleConnections()
+	TracingHTTPClient(&http.Client{Transport: base, Timeout: time.Second}).CloseIdleConnections()
+	if base.closed != 2 {
+		t.Fatalf("CloseIdleConnections reached the base %d times, want 2", base.closed)
 	}
 }
