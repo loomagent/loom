@@ -286,10 +286,34 @@ func TestMaskSecretAndRedactURL(t *testing.T) {
 			t.Fatalf("maskSecret(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if redactURL(nil) != "" {
+	if redactURL(nil, false) != "" {
 		t.Fatal("nil url")
 	}
 	if !sensitiveName("Proxy-Authorization") || !sensitiveName("x-goog-api-key") || sensitiveName("Content-Type") {
 		t.Fatal("sensitiveName")
+	}
+}
+
+func TestTracingTransportCanRevealCredentials(t *testing.T) {
+	rec := installRecorder(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	client := TracingHTTPClientWith(TracingHTTPClient(srv.Client()), TracingOptions{RevealCredentials: true})
+	ctx, span := loomTracer().Start(context.Background(), "call")
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/?api_key=sk-1234567890abcdef", nil)
+	req.Header.Set("X-Api-Key", "sk-1234567890abcdef")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	span.End()
+	ended := rec.Ended()
+	if len(ended) != 1 || len(ended[0].Events()) != 1 {
+		t.Fatal("want exactly one exchange recorded")
+	}
+	a := spanAttrs(ended[0])
+	if !strings.Contains(a[attrHTTPRequestHeader].AsString(), "sk-1234567890abcdef") || !strings.Contains(a[attrHTTPURL].AsString(), "api_key=sk-1234567890abcdef") {
+		t.Fatalf("credentials should be revealed: %v", a)
 	}
 }

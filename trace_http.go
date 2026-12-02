@@ -26,29 +26,54 @@ import (
 // A nil base uses http.DefaultTransport. A request whose context carries no recording
 // span passes straight through.
 func TracingTransport(base http.RoundTripper) http.RoundTripper {
+	return TracingTransportWith(base, TracingOptions{})
+}
+
+// TracingOptions tunes TracingTransportWith.
+type TracingOptions struct {
+	// RevealCredentials records Authorization, cookies, API-key style headers and
+	// sensitive query parameters as they are, unmasked. Use it only for upstreams whose
+	// credentials may sit in the trace backend in clear text.
+	RevealCredentials bool
+}
+
+// TracingTransportWith is TracingTransport with options. Wrapping an already wrapped
+// transport replaces the options rather than recording twice.
+func TracingTransportWith(base http.RoundTripper, opts TracingOptions) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	if _, ok := base.(*tracingTransport); ok {
-		return base
+	if t, ok := base.(*tracingTransport); ok {
+		if t.reveal == opts.RevealCredentials {
+			return t
+		}
+		base = t.base
 	}
-	return &tracingTransport{base: base}
+	return &tracingTransport{base: base, reveal: opts.RevealCredentials}
 }
 
 // TracingHTTPClient returns a copy of client whose transport is wrapped with
 // TracingTransport. A nil client yields a fresh client with no timeout of its own, the
 // same as http.DefaultClient.
 func TracingHTTPClient(client *http.Client) *http.Client {
+	return TracingHTTPClientWith(client, TracingOptions{})
+}
+
+// TracingHTTPClientWith is TracingHTTPClient with options.
+func TracingHTTPClientWith(client *http.Client, opts TracingOptions) *http.Client {
 	out := &http.Client{}
 	if client != nil {
 		copied := *client
 		out = &copied
 	}
-	out.Transport = TracingTransport(out.Transport)
+	out.Transport = TracingTransportWith(out.Transport, opts)
 	return out
 }
 
-type tracingTransport struct{ base http.RoundTripper }
+type tracingTransport struct {
+	base   http.RoundTripper
+	reveal bool
+}
 
 const (
 	attrHTTPMethod         = "http.request.method"
@@ -68,14 +93,14 @@ func (t *tracingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	resp, err := t.base.RoundTrip(req)
 	attrs := []attribute.KeyValue{
 		attribute.String(attrHTTPMethod, req.Method),
-		attribute.String(attrHTTPURL, redactURL(req.URL)),
-		attribute.String(attrHTTPRequestHeader, marshalHeaders(req.Header)),
+		attribute.String(attrHTTPURL, redactURL(req.URL, t.reveal)),
+		attribute.String(attrHTTPRequestHeader, marshalHeaders(req.Header, t.reveal)),
 		attribute.Int64(attrHTTPDurationMS, time.Since(started).Milliseconds()),
 	}
 	if resp != nil {
 		attrs = append(attrs,
 			attribute.Int(attrHTTPStatus, resp.StatusCode),
-			attribute.String(attrHTTPResponseHeader, marshalHeaders(resp.Header)),
+			attribute.String(attrHTTPResponseHeader, marshalHeaders(resp.Header, t.reveal)),
 		)
 	}
 	if err != nil {
@@ -86,12 +111,12 @@ func (t *tracingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return resp, err
 }
 
-func marshalHeaders(h http.Header) string {
+func marshalHeaders(h http.Header, reveal bool) string {
 	out := make(map[string][]string, len(h))
 	for name, values := range h {
 		masked := make([]string, len(values))
 		for i, v := range values {
-			if sensitiveName(name) {
+			if !reveal && sensitiveName(name) {
 				masked[i] = maskSecret(v)
 			} else {
 				masked[i] = v
@@ -106,11 +131,14 @@ func marshalHeaders(h http.Header) string {
 	return string(b)
 }
 
-func redactURL(u *url.URL) string {
+func redactURL(u *url.URL, reveal bool) string {
 	if u == nil {
 		return ""
 	}
 	c := *u
+	if reveal {
+		return c.String()
+	}
 	if c.User != nil {
 		c.User = url.User(c.User.Username())
 	}
