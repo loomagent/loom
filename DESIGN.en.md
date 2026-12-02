@@ -339,9 +339,10 @@ type RunOptions struct {
 Spans follow the OTel GenAI conventions plus Alibaba Cloud's `gen_ai.span.kind`:
 `invoke_agent` (AGENT) → `react <label>` (STEP) → `chat <model>` (LLM) / `execute_tool <name>` (TOOL);
 every span carries `gen_ai.conversation.id`, `gen_ai.session.id` and `loom.turn.index`. The built-in
-providers' HTTP clients go through `TracingTransport`, which records each request's method, URL,
-status and request/response headers as a span event, credentials masked to their first and last four
-characters.
+providers' HTTP clients go through `TracingTransport` (OTel's `otelhttp`), which opens one CLIENT
+child span per request, retries included, with the OTel HTTP conventions; loom adds the request and
+response headers, masking only the API-key headers `Authorization` and `X-Api-Key` to their first and
+last four characters plus length. No `traceparent` is sent upstream.
 
 There is no Tracer field: OTel goes through the SDK's global TracerProvider, which is the
 noop tracer until you configure one.

@@ -5,25 +5,29 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
-// TracingTransport wraps base so that every HTTP exchange is recorded on the span the
-// request's context carries, normally the LLM or tool span loom started for the call.
-// Each attempt, retries included, becomes one "http.exchange" span event with the
-// method, the URL, the status, the duration, and the request and response headers. The
-// last exchange is also copied onto the span's attributes for easy filtering.
+// TracingTransport wraps base with OpenTelemetry's otelhttp so that every HTTP request,
+// retries included, becomes its own CLIENT span under the span the request's context
+// carries, normally the LLM or tool span loom started for the call. The span follows
+// the OTel HTTP semantic conventions (method, url.full, status, server address, error
+// type) and lasts until the response body is read to the end or closed, so a streamed
+// model response is timed in full. loom adds the request and response headers as
+// http.request.header and http.response.header.
 //
 // API keys never leave in clear text: the headers loom's providers send them in keep
 // their first and last four characters and their length, so two keys can still be
 // told apart. Only those exact header names are masked; every other header, cookies
-// included, and the URL are recorded as they are.
+// included, is recorded as it is.
 //
-// A nil base uses http.DefaultTransport. A request whose context carries no recording
-// span passes straight through.
+// No trace context is injected into the outgoing request: third-party APIs get no
+// traceparent header. A request whose context carries no recording span passes
+// straight through without a span. A nil base uses http.DefaultTransport.
 func TracingTransport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -31,7 +35,11 @@ func TracingTransport(base http.RoundTripper) http.RoundTripper {
 	if _, ok := base.(*tracingTransport); ok {
 		return base
 	}
-	return &tracingTransport{base: base}
+	return &tracingTransport{otelhttp.NewTransport(
+		headerRecorder{base},
+		otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()),
+		otelhttp.WithFilter(func(r *http.Request) bool { return trace.SpanFromContext(r.Context()).IsRecording() }),
+	)}
 }
 
 // TracingHTTPClient returns a copy of client whose transport is wrapped with
@@ -47,41 +55,24 @@ func TracingHTTPClient(client *http.Client) *http.Client {
 	return out
 }
 
-type tracingTransport struct{ base http.RoundTripper }
+// tracingTransport marks a transport TracingTransport already wrapped.
+type tracingTransport struct{ http.RoundTripper }
 
 const (
-	attrHTTPMethod         = "http.request.method"
-	attrHTTPURL            = "url.full"
-	attrHTTPStatus         = "http.response.status_code"
 	attrHTTPRequestHeader  = "http.request.header"
 	attrHTTPResponseHeader = "http.response.header"
-	attrHTTPDurationMS     = "http.duration_ms"
 )
 
-func (t *tracingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+// headerRecorder runs inside otelhttp, so the request's context carries the CLIENT span.
+type headerRecorder struct{ base http.RoundTripper }
+
+func (h headerRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	span := trace.SpanFromContext(req.Context())
-	if !span.IsRecording() {
-		return t.base.RoundTrip(req)
-	}
-	started := time.Now()
-	resp, err := t.base.RoundTrip(req)
-	attrs := []attribute.KeyValue{
-		attribute.String(attrHTTPMethod, req.Method),
-		attribute.String(attrHTTPURL, req.URL.String()),
-		attribute.String(attrHTTPRequestHeader, marshalHeaders(req.Header)),
-		attribute.Int64(attrHTTPDurationMS, time.Since(started).Milliseconds()),
-	}
+	span.SetAttributes(attribute.String(attrHTTPRequestHeader, marshalHeaders(req.Header)))
+	resp, err := h.base.RoundTrip(req)
 	if resp != nil {
-		attrs = append(attrs,
-			attribute.Int(attrHTTPStatus, resp.StatusCode),
-			attribute.String(attrHTTPResponseHeader, marshalHeaders(resp.Header)),
-		)
+		span.SetAttributes(attribute.String(attrHTTPResponseHeader, marshalHeaders(resp.Header)))
 	}
-	if err != nil {
-		attrs = append(attrs, attribute.String(attrErrorMessage, err.Error()))
-	}
-	span.AddEvent("http.exchange", trace.WithAttributes(attrs...))
-	span.SetAttributes(attrs...)
 	return resp, err
 }
 
