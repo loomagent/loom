@@ -211,7 +211,7 @@ func TestWithSpanAttributesAppends(t *testing.T) {
 	}
 }
 
-func TestTracingTransportMasksCredentials(t *testing.T) {
+func TestTracingTransportMasksAPIKeysOnly(t *testing.T) {
 	rec := installRecorder(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Request-Id", "req-123")
@@ -220,8 +220,8 @@ func TestTracingTransportMasksCredentials(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := TracingHTTPClientWith(srv.Client(), TracingOptions{MaskCredentials: true})
-	if TracingTransportWith(client.Transport, TracingOptions{MaskCredentials: true}) != client.Transport {
+	client := TracingHTTPClient(srv.Client())
+	if TracingTransport(client.Transport) != client.Transport {
 		t.Fatal("double wrapping")
 	}
 	ctx, span := loomTracer().Start(context.Background(), "call")
@@ -231,6 +231,7 @@ func TestTracingTransportMasksCredentials(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer sk-1234567890abcdef")
 	req.Header.Set("X-Api-Key", "short")
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Session-Token", "tok-abcdefghijkl")
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -246,12 +247,12 @@ func TestTracingTransportMasksCredentials(t *testing.T) {
 	for _, kv := range ended[0].Events()[0].Attributes {
 		all += string(kv.Key) + "=" + kv.Value.Emit() + "\n"
 	}
-	for _, leak := range []string{"sk-1234567890abcdef", "hunter2", "abcdefghijklmnopqrstuvwxyz", "short\""} {
+	for _, leak := range []string{"sk-1234567890abcdef", "hunter2", "short\""} {
 		if strings.Contains(all, leak) {
 			t.Fatalf("credential leaked (%s):\n%s", leak, all)
 		}
 	}
-	for _, want := range []string{"Bearer sk-1***cdef(len=19)", "***(len=5)", "application/json", "req-123", "model=m", "http.response.status_code=418"} {
+	for _, want := range []string{"Bearer sk-1***cdef(len=19)", "***(len=5)", "application/json", "req-123", "model=m", "session=abcdefghijklmnopqrstuvwxyz", "tok-abcdefghijkl", "http.response.status_code=418"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("missing %q in:\n%s", want, all)
 		}
@@ -266,7 +267,7 @@ func TestTracingTransportMasksCredentials(t *testing.T) {
 	}
 	ctx, span = loomTracer().Start(context.Background(), "broken")
 	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:1/", nil)
-	if _, err := TracingHTTPClientWith(nil, TracingOptions{MaskCredentials: true}).Do(req); err == nil {
+	if _, err := TracingHTTPClient(nil).Do(req); err == nil {
 		t.Fatal("expected a connection error")
 	}
 	span.End()
@@ -286,34 +287,10 @@ func TestMaskSecretAndRedactURL(t *testing.T) {
 			t.Fatalf("maskSecret(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if redactURL(nil, true) != "" {
+	if redactURL(nil) != "" {
 		t.Fatal("nil url")
 	}
-	if !sensitiveName("Proxy-Authorization") || !sensitiveName("x-goog-api-key") || sensitiveName("Content-Type") {
-		t.Fatal("sensitiveName")
-	}
-}
-
-func TestTracingTransportRecordsCredentialsByDefault(t *testing.T) {
-	rec := installRecorder(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	defer srv.Close()
-	client := TracingHTTPClient(TracingHTTPClientWith(srv.Client(), TracingOptions{MaskCredentials: true}))
-	ctx, span := loomTracer().Start(context.Background(), "call")
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/?api_key=sk-1234567890abcdef", nil)
-	req.Header.Set("X-Api-Key", "sk-1234567890abcdef")
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	span.End()
-	ended := rec.Ended()
-	if len(ended) != 1 || len(ended[0].Events()) != 1 {
-		t.Fatal("want exactly one exchange recorded")
-	}
-	a := spanAttrs(ended[0])
-	if !strings.Contains(a[attrHTTPRequestHeader].AsString(), "sk-1234567890abcdef") || !strings.Contains(a[attrHTTPURL].AsString(), "api_key=sk-1234567890abcdef") {
-		t.Fatalf("credentials should be revealed: %v", a)
+	if !apiKeyHeaders["proxy-authorization"] || !apiKeyHeaders["x-goog-api-key"] || apiKeyHeaders["x-session-token"] {
+		t.Fatal("apiKeyHeaders")
 	}
 }

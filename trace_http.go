@@ -19,62 +19,38 @@ import (
 // method, the URL, the status, the duration, and the request and response headers. The
 // last exchange is also copied onto the span's attributes for easy filtering.
 //
-// Headers and URLs are recorded as they are, credentials included. Set
-// TracingOptions.MaskCredentials to keep only the first and last four characters of
-// Authorization, Cookie, API-key style headers and any header or query parameter
-// whose name mentions a key, token, secret, signature, password or credential.
+// API keys never leave in clear text. The headers model and tool providers carry them
+// in (Authorization, Proxy-Authorization, Api-Key, X-Api-Key, X-Goog-Api-Key) and the
+// query parameters key, api_key and apikey keep their first and last four characters
+// and their length, so two keys can still be told apart. Names are matched exactly;
+// every other header, cookies included, is recorded as it is.
 //
 // A nil base uses http.DefaultTransport. A request whose context carries no recording
 // span passes straight through.
 func TracingTransport(base http.RoundTripper) http.RoundTripper {
-	return TracingTransportWith(base, TracingOptions{})
-}
-
-// TracingOptions tunes TracingTransportWith.
-type TracingOptions struct {
-	// MaskCredentials masks Authorization, cookies, API-key style headers and
-	// sensitive query parameters, keeping their first and last four characters and
-	// their length. By default they are recorded unmasked.
-	MaskCredentials bool
-}
-
-// TracingTransportWith is TracingTransport with options. Wrapping an already wrapped
-// transport replaces the options rather than recording twice.
-func TracingTransportWith(base http.RoundTripper, opts TracingOptions) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	if t, ok := base.(*tracingTransport); ok {
-		if t.mask == opts.MaskCredentials {
-			return t
-		}
-		base = t.base
+	if _, ok := base.(*tracingTransport); ok {
+		return base
 	}
-	return &tracingTransport{base: base, mask: opts.MaskCredentials}
+	return &tracingTransport{base: base}
 }
 
 // TracingHTTPClient returns a copy of client whose transport is wrapped with
 // TracingTransport. A nil client yields a fresh client with no timeout of its own, the
 // same as http.DefaultClient.
 func TracingHTTPClient(client *http.Client) *http.Client {
-	return TracingHTTPClientWith(client, TracingOptions{})
-}
-
-// TracingHTTPClientWith is TracingHTTPClient with options.
-func TracingHTTPClientWith(client *http.Client, opts TracingOptions) *http.Client {
 	out := &http.Client{}
 	if client != nil {
 		copied := *client
 		out = &copied
 	}
-	out.Transport = TracingTransportWith(out.Transport, opts)
+	out.Transport = TracingTransport(out.Transport)
 	return out
 }
 
-type tracingTransport struct {
-	base http.RoundTripper
-	mask bool
-}
+type tracingTransport struct{ base http.RoundTripper }
 
 const (
 	attrHTTPMethod         = "http.request.method"
@@ -94,14 +70,14 @@ func (t *tracingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	resp, err := t.base.RoundTrip(req)
 	attrs := []attribute.KeyValue{
 		attribute.String(attrHTTPMethod, req.Method),
-		attribute.String(attrHTTPURL, redactURL(req.URL, t.mask)),
-		attribute.String(attrHTTPRequestHeader, marshalHeaders(req.Header, t.mask)),
+		attribute.String(attrHTTPURL, redactURL(req.URL)),
+		attribute.String(attrHTTPRequestHeader, marshalHeaders(req.Header)),
 		attribute.Int64(attrHTTPDurationMS, time.Since(started).Milliseconds()),
 	}
 	if resp != nil {
 		attrs = append(attrs,
 			attribute.Int(attrHTTPStatus, resp.StatusCode),
-			attribute.String(attrHTTPResponseHeader, marshalHeaders(resp.Header, t.mask)),
+			attribute.String(attrHTTPResponseHeader, marshalHeaders(resp.Header)),
 		)
 	}
 	if err != nil {
@@ -112,12 +88,12 @@ func (t *tracingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return resp, err
 }
 
-func marshalHeaders(h http.Header, mask bool) string {
+func marshalHeaders(h http.Header) string {
 	out := make(map[string][]string, len(h))
 	for name, values := range h {
 		masked := make([]string, len(values))
 		for i, v := range values {
-			if mask && sensitiveName(name) {
+			if apiKeyHeaders[strings.ToLower(name)] {
 				masked[i] = maskSecret(v)
 			} else {
 				masked[i] = v
@@ -132,14 +108,11 @@ func marshalHeaders(h http.Header, mask bool) string {
 	return string(b)
 }
 
-func redactURL(u *url.URL, mask bool) string {
+func redactURL(u *url.URL) string {
 	if u == nil {
 		return ""
 	}
 	c := *u
-	if !mask {
-		return c.String()
-	}
 	if c.User != nil {
 		c.User = url.User(c.User.Username())
 	}
@@ -153,7 +126,7 @@ func redactURL(u *url.URL, mask bool) string {
 		parts := make([]string, 0, len(q))
 		for _, k := range keys {
 			for _, v := range q[k] {
-				if sensitiveName(k) {
+				if apiKeyParams[strings.ToLower(k)] {
 					v = maskSecret(v)
 				}
 				parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(v))
@@ -164,26 +137,21 @@ func redactURL(u *url.URL, mask bool) string {
 	return c.String()
 }
 
-var sensitiveExact = map[string]bool{
+// apiKeyHeaders lists, lower-cased, the headers that carry API keys: the same set
+// openai-go redacts in its debug log, minus cookies, plus Google's x-goog-api-key.
+var apiKeyHeaders = map[string]bool{
 	"authorization":       true,
 	"proxy-authorization": true,
-	"cookie":              true,
-	"set-cookie":          true,
+	"api-key":             true,
+	"x-api-key":           true,
+	"x-goog-api-key":      true,
 }
 
-var sensitiveFragments = []string{"key", "token", "secret", "signature", "password", "passwd", "credential", "auth", "sig"}
-
-func sensitiveName(name string) bool {
-	n := strings.ToLower(name)
-	if sensitiveExact[n] {
-		return true
-	}
-	for _, f := range sensitiveFragments {
-		if strings.Contains(n, f) {
-			return true
-		}
-	}
-	return false
+// apiKeyParams lists, lower-cased, the query parameters that carry API keys.
+var apiKeyParams = map[string]bool{
+	"key":     true,
+	"api_key": true,
+	"apikey":  true,
 }
 
 // maskSecret keeps an auth scheme such as "Bearer " and the first and last four
