@@ -220,8 +220,8 @@ func TestTracingTransportMasksCredentials(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := TracingHTTPClient(srv.Client())
-	if TracingTransport(client.Transport) != client.Transport {
+	client := TracingHTTPClientWith(srv.Client(), TracingOptions{MaskCredentials: true})
+	if TracingTransportWith(client.Transport, TracingOptions{MaskCredentials: true}) != client.Transport {
 		t.Fatal("double wrapping")
 	}
 	ctx, span := loomTracer().Start(context.Background(), "call")
@@ -266,7 +266,7 @@ func TestTracingTransportMasksCredentials(t *testing.T) {
 	}
 	ctx, span = loomTracer().Start(context.Background(), "broken")
 	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:1/", nil)
-	if _, err := TracingHTTPClient(nil).Do(req); err == nil {
+	if _, err := TracingHTTPClientWith(nil, TracingOptions{MaskCredentials: true}).Do(req); err == nil {
 		t.Fatal("expected a connection error")
 	}
 	span.End()
@@ -286,7 +286,7 @@ func TestMaskSecretAndRedactURL(t *testing.T) {
 			t.Fatalf("maskSecret(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if redactURL(nil, false) != "" {
+	if redactURL(nil, true) != "" {
 		t.Fatal("nil url")
 	}
 	if !sensitiveName("Proxy-Authorization") || !sensitiveName("x-goog-api-key") || sensitiveName("Content-Type") {
@@ -294,11 +294,11 @@ func TestMaskSecretAndRedactURL(t *testing.T) {
 	}
 }
 
-func TestTracingTransportCanRevealCredentials(t *testing.T) {
+func TestTracingTransportRecordsCredentialsByDefault(t *testing.T) {
 	rec := installRecorder(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer srv.Close()
-	client := TracingHTTPClientWith(TracingHTTPClient(srv.Client()), TracingOptions{RevealCredentials: true})
+	client := TracingHTTPClient(TracingHTTPClientWith(srv.Client(), TracingOptions{MaskCredentials: true}))
 	ctx, span := loomTracer().Start(context.Background(), "call")
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/?api_key=sk-1234567890abcdef", nil)
 	req.Header.Set("X-Api-Key", "sk-1234567890abcdef")

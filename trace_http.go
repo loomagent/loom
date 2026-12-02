@@ -19,9 +19,10 @@ import (
 // method, the URL, the status, the duration, and the request and response headers. The
 // last exchange is also copied onto the span's attributes for easy filtering.
 //
-// Credentials never leave in clear text: Authorization, Cookie, API-key style headers
-// and any header or query parameter whose name mentions a key, token, secret,
-// signature, password or credential keep only their first and last four characters.
+// Headers and URLs are recorded as they are, credentials included. Set
+// TracingOptions.MaskCredentials to keep only the first and last four characters of
+// Authorization, Cookie, API-key style headers and any header or query parameter
+// whose name mentions a key, token, secret, signature, password or credential.
 //
 // A nil base uses http.DefaultTransport. A request whose context carries no recording
 // span passes straight through.
@@ -31,10 +32,10 @@ func TracingTransport(base http.RoundTripper) http.RoundTripper {
 
 // TracingOptions tunes TracingTransportWith.
 type TracingOptions struct {
-	// RevealCredentials records Authorization, cookies, API-key style headers and
-	// sensitive query parameters as they are, unmasked. Use it only for upstreams whose
-	// credentials may sit in the trace backend in clear text.
-	RevealCredentials bool
+	// MaskCredentials masks Authorization, cookies, API-key style headers and
+	// sensitive query parameters, keeping their first and last four characters and
+	// their length. By default they are recorded unmasked.
+	MaskCredentials bool
 }
 
 // TracingTransportWith is TracingTransport with options. Wrapping an already wrapped
@@ -44,12 +45,12 @@ func TracingTransportWith(base http.RoundTripper, opts TracingOptions) http.Roun
 		base = http.DefaultTransport
 	}
 	if t, ok := base.(*tracingTransport); ok {
-		if t.reveal == opts.RevealCredentials {
+		if t.mask == opts.MaskCredentials {
 			return t
 		}
 		base = t.base
 	}
-	return &tracingTransport{base: base, reveal: opts.RevealCredentials}
+	return &tracingTransport{base: base, mask: opts.MaskCredentials}
 }
 
 // TracingHTTPClient returns a copy of client whose transport is wrapped with
@@ -71,8 +72,8 @@ func TracingHTTPClientWith(client *http.Client, opts TracingOptions) *http.Clien
 }
 
 type tracingTransport struct {
-	base   http.RoundTripper
-	reveal bool
+	base http.RoundTripper
+	mask bool
 }
 
 const (
@@ -93,14 +94,14 @@ func (t *tracingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	resp, err := t.base.RoundTrip(req)
 	attrs := []attribute.KeyValue{
 		attribute.String(attrHTTPMethod, req.Method),
-		attribute.String(attrHTTPURL, redactURL(req.URL, t.reveal)),
-		attribute.String(attrHTTPRequestHeader, marshalHeaders(req.Header, t.reveal)),
+		attribute.String(attrHTTPURL, redactURL(req.URL, t.mask)),
+		attribute.String(attrHTTPRequestHeader, marshalHeaders(req.Header, t.mask)),
 		attribute.Int64(attrHTTPDurationMS, time.Since(started).Milliseconds()),
 	}
 	if resp != nil {
 		attrs = append(attrs,
 			attribute.Int(attrHTTPStatus, resp.StatusCode),
-			attribute.String(attrHTTPResponseHeader, marshalHeaders(resp.Header, t.reveal)),
+			attribute.String(attrHTTPResponseHeader, marshalHeaders(resp.Header, t.mask)),
 		)
 	}
 	if err != nil {
@@ -111,12 +112,12 @@ func (t *tracingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return resp, err
 }
 
-func marshalHeaders(h http.Header, reveal bool) string {
+func marshalHeaders(h http.Header, mask bool) string {
 	out := make(map[string][]string, len(h))
 	for name, values := range h {
 		masked := make([]string, len(values))
 		for i, v := range values {
-			if !reveal && sensitiveName(name) {
+			if mask && sensitiveName(name) {
 				masked[i] = maskSecret(v)
 			} else {
 				masked[i] = v
@@ -131,12 +132,12 @@ func marshalHeaders(h http.Header, reveal bool) string {
 	return string(b)
 }
 
-func redactURL(u *url.URL, reveal bool) string {
+func redactURL(u *url.URL, mask bool) string {
 	if u == nil {
 		return ""
 	}
 	c := *u
-	if reveal {
+	if !mask {
 		return c.String()
 	}
 	if c.User != nil {
