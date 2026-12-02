@@ -387,3 +387,10 @@ func TestTracingHTTPClientForwardsCloseIdleConnections(t *testing.T) {
 		t.Fatalf("CloseIdleConnections reached the base %d times, want 2", base.closed)
 	}
 }
+
+func TestHeadersJSONMasksOnlyAPIKeyHeaders(t *testing.T) {
+	got := HeadersJSON(http.Header{"authorization": {"Bearer sk-1234567890abcdef"}, "Cookie": {"session=abc"}})
+	if got != `{"Authorization":["Bearer sk-1***cdef(len=19)"],"Cookie":["session=abc"]}` {
+		t.Fatalf("HeadersJSON = %s", got)
+	}
+}

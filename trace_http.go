@@ -138,15 +138,19 @@ type headerRecorder struct{ base http.RoundTripper }
 
 func (h headerRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	span := trace.SpanFromContext(req.Context())
-	span.SetAttributes(attribute.String(attrHTTPRequestHeader, marshalHeaders(req.Header)))
+	span.SetAttributes(attribute.String(attrHTTPRequestHeader, HeadersJSON(req.Header)))
 	resp, err := h.base.RoundTrip(req)
 	if resp != nil {
-		span.SetAttributes(attribute.String(attrHTTPResponseHeader, marshalHeaders(resp.Header)))
+		span.SetAttributes(attribute.String(attrHTTPResponseHeader, HeadersJSON(resp.Header)))
 	}
 	return resp, err
 }
 
-func marshalHeaders(h http.Header) string {
+// HeadersJSON renders h as the JSON object TracingTransport records in
+// http.request.header and http.response.header: canonical names, values in order, keys
+// sorted, and the API-key headers loom's providers use masked to their first and last
+// four characters plus length. Servers can use it to record inbound headers the same way.
+func HeadersJSON(h http.Header) string {
 	out := make(map[string][]string, len(h))
 	for name, values := range h {
 		masked := make([]string, len(values))
