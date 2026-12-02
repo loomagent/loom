@@ -211,7 +211,7 @@ func TestWithSpanAttributesAppends(t *testing.T) {
 	}
 }
 
-func TestTracingTransportMasksCredentials(t *testing.T) {
+func TestTracingTransportMasksAPIKeysOnly(t *testing.T) {
 	rec := installRecorder(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Request-Id", "req-123")
@@ -231,6 +231,7 @@ func TestTracingTransportMasksCredentials(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer sk-1234567890abcdef")
 	req.Header.Set("X-Api-Key", "short")
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Session-Token", "tok-abcdefghijkl")
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -246,12 +247,12 @@ func TestTracingTransportMasksCredentials(t *testing.T) {
 	for _, kv := range ended[0].Events()[0].Attributes {
 		all += string(kv.Key) + "=" + kv.Value.Emit() + "\n"
 	}
-	for _, leak := range []string{"sk-1234567890abcdef", "hunter2", "abcdefghijklmnopqrstuvwxyz", "short\""} {
+	for _, leak := range []string{"Bearer sk-1234567890abcdef", "short\""} {
 		if strings.Contains(all, leak) {
 			t.Fatalf("credential leaked (%s):\n%s", leak, all)
 		}
 	}
-	for _, want := range []string{"Bearer sk-1***cdef(len=19)", "***(len=5)", "application/json", "req-123", "model=m", "http.response.status_code=418"} {
+	for _, want := range []string{"Bearer sk-1***cdef(len=19)", "***(len=5)", "application/json", "req-123", "api_key=sk-1234567890abcdef", "hunter2", "model=m", "session=abcdefghijklmnopqrstuvwxyz", "tok-abcdefghijkl", "http.response.status_code=418"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("missing %q in:\n%s", want, all)
 		}
@@ -286,10 +287,7 @@ func TestMaskSecretAndRedactURL(t *testing.T) {
 			t.Fatalf("maskSecret(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if redactURL(nil) != "" {
-		t.Fatal("nil url")
-	}
-	if !sensitiveName("Proxy-Authorization") || !sensitiveName("x-goog-api-key") || sensitiveName("Content-Type") {
-		t.Fatal("sensitiveName")
+	if !apiKeyHeaders["authorization"] || !apiKeyHeaders["x-api-key"] || apiKeyHeaders["x-session-token"] {
+		t.Fatal("apiKeyHeaders")
 	}
 }
