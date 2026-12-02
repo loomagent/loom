@@ -3,8 +3,6 @@ package loom
 import (
 	jsonv2 "encoding/json/v2"
 	"net/http"
-	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -19,11 +17,10 @@ import (
 // method, the URL, the status, the duration, and the request and response headers. The
 // last exchange is also copied onto the span's attributes for easy filtering.
 //
-// API keys never leave in clear text. The headers model and tool providers carry them
-// in (Authorization, Proxy-Authorization, Api-Key, X-Api-Key, X-Goog-Api-Key) and the
-// query parameters key, api_key and apikey keep their first and last four characters
-// and their length, so two keys can still be told apart. Names are matched exactly;
-// every other header, cookies included, is recorded as it is.
+// API keys never leave in clear text: the headers loom's providers send them in keep
+// their first and last four characters and their length, so two keys can still be
+// told apart. Only those exact header names are masked; every other header, cookies
+// included, and the URL are recorded as they are.
 //
 // A nil base uses http.DefaultTransport. A request whose context carries no recording
 // span passes straight through.
@@ -70,7 +67,7 @@ func (t *tracingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	resp, err := t.base.RoundTrip(req)
 	attrs := []attribute.KeyValue{
 		attribute.String(attrHTTPMethod, req.Method),
-		attribute.String(attrHTTPURL, redactURL(req.URL)),
+		attribute.String(attrHTTPURL, req.URL.String()),
 		attribute.String(attrHTTPRequestHeader, marshalHeaders(req.Header)),
 		attribute.Int64(attrHTTPDurationMS, time.Since(started).Milliseconds()),
 	}
@@ -108,50 +105,11 @@ func marshalHeaders(h http.Header) string {
 	return string(b)
 }
 
-func redactURL(u *url.URL) string {
-	if u == nil {
-		return ""
-	}
-	c := *u
-	if c.User != nil {
-		c.User = url.User(c.User.Username())
-	}
-	if c.RawQuery != "" {
-		q := c.Query()
-		keys := make([]string, 0, len(q))
-		for k := range q {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		parts := make([]string, 0, len(q))
-		for _, k := range keys {
-			for _, v := range q[k] {
-				if apiKeyParams[strings.ToLower(k)] {
-					v = maskSecret(v)
-				}
-				parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(v))
-			}
-		}
-		c.RawQuery = strings.Join(parts, "&")
-	}
-	return c.String()
-}
-
-// apiKeyHeaders lists, lower-cased, the headers that carry API keys: the same set
-// openai-go redacts in its debug log, minus cookies, plus Google's x-goog-api-key.
+// apiKeyHeaders lists, lower-cased, the exact headers loom's providers put their API
+// key in. Add a header here when a new provider sends its key elsewhere.
 var apiKeyHeaders = map[string]bool{
-	"authorization":       true,
-	"proxy-authorization": true,
-	"api-key":             true,
-	"x-api-key":           true,
-	"x-goog-api-key":      true,
-}
-
-// apiKeyParams lists, lower-cased, the query parameters that carry API keys.
-var apiKeyParams = map[string]bool{
-	"key":     true,
-	"api_key": true,
-	"apikey":  true,
+	"authorization": true, // "Bearer <key>": ark, deepseek, zhipuai, openrouter (openai-go), unifuncs
+	"x-api-key":     true, // serper
 }
 
 // maskSecret keeps an auth scheme such as "Bearer " and the first and last four

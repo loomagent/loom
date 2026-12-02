@@ -247,12 +247,12 @@ func TestTracingTransportMasksAPIKeysOnly(t *testing.T) {
 	for _, kv := range ended[0].Events()[0].Attributes {
 		all += string(kv.Key) + "=" + kv.Value.Emit() + "\n"
 	}
-	for _, leak := range []string{"sk-1234567890abcdef", "hunter2", "short\""} {
+	for _, leak := range []string{"Bearer sk-1234567890abcdef", "short\""} {
 		if strings.Contains(all, leak) {
 			t.Fatalf("credential leaked (%s):\n%s", leak, all)
 		}
 	}
-	for _, want := range []string{"Bearer sk-1***cdef(len=19)", "***(len=5)", "application/json", "req-123", "model=m", "session=abcdefghijklmnopqrstuvwxyz", "tok-abcdefghijkl", "http.response.status_code=418"} {
+	for _, want := range []string{"Bearer sk-1***cdef(len=19)", "***(len=5)", "application/json", "req-123", "api_key=sk-1234567890abcdef", "hunter2", "model=m", "session=abcdefghijklmnopqrstuvwxyz", "tok-abcdefghijkl", "http.response.status_code=418"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("missing %q in:\n%s", want, all)
 		}
@@ -287,10 +287,7 @@ func TestMaskSecretAndRedactURL(t *testing.T) {
 			t.Fatalf("maskSecret(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if redactURL(nil) != "" {
-		t.Fatal("nil url")
-	}
-	if !apiKeyHeaders["proxy-authorization"] || !apiKeyHeaders["x-goog-api-key"] || apiKeyHeaders["x-session-token"] {
+	if !apiKeyHeaders["authorization"] || !apiKeyHeaders["x-api-key"] || apiKeyHeaders["x-session-token"] {
 		t.Fatal("apiKeyHeaders")
 	}
 }
