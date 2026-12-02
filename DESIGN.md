@@ -346,8 +346,9 @@ Tracer 不在这里:OTel 走 SDK 的全局 TracerProvider,未配置时是 noop t
 span 层级与字段按 OTel GenAI 语义约定加阿里云 `gen_ai.span.kind` 扩展:
 `invoke_agent`(AGENT) → `react <label>`(STEP) → `chat <model>`(LLM) / `execute_tool <name>`(TOOL);
 每个 span 都带 `gen_ai.conversation.id`、`gen_ai.session.id`、`loom.turn.index`。
-内置 provider 的 HTTP 客户端经 `TracingTransport` 把每次请求的方法、URL、状态码和请求/响应头记成 span 事件,
-凭据类头与查询参数只保留首尾 4 位。
+内置 provider 的 HTTP 客户端经 `TracingTransport`(OTel 官方 `otelhttp`)为每次请求(含重试)开一个 CLIENT 子 span,
+字段按 OTel HTTP 语义约定,loom 另记请求/响应头;只有放 API Key 的 `Authorization`、`X-Api-Key` 打码为首尾 4 位加长度。
+不向上游注入 `traceparent`。
 
 ### 5.3 CloseReason 派生
 

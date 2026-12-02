@@ -6,14 +6,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // installRecorder routes the global tracer into an in-memory recorder for one test.
@@ -211,9 +212,11 @@ func TestWithSpanAttributesAppends(t *testing.T) {
 	}
 }
 
-func TestTracingTransportMasksAPIKeysOnly(t *testing.T) {
+func TestTracingTransportOpensClientSpansAndMasksAPIKeysOnly(t *testing.T) {
 	rec := installRecorder(t)
+	var gotTraceparent string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTraceparent = r.Header.Get("Traceparent")
 		w.Header().Set("X-Request-Id", "req-123")
 		w.Header().Set("Set-Cookie", "session=abcdefghijklmnopqrstuvwxyz")
 		w.WriteHeader(http.StatusTeapot)
@@ -224,10 +227,8 @@ func TestTracingTransportMasksAPIKeysOnly(t *testing.T) {
 	if TracingTransport(client.Transport) != client.Transport {
 		t.Fatal("double wrapping")
 	}
-	ctx, span := loomTracer().Start(context.Background(), "call")
-	u, _ := url.Parse(srv.URL + "/v1/chat?api_key=sk-1234567890abcdef&model=m")
-	u.User = url.UserPassword("user", "hunter2")
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), nil)
+	ctx, parent := loomTracer().Start(context.Background(), "call")
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat?model=m", nil)
 	req.Header.Set("Authorization", "Bearer sk-1234567890abcdef")
 	req.Header.Set("X-Api-Key", "short")
 	req.Header.Set("Content-Type", "application/json")
@@ -237,42 +238,51 @@ func TestTracingTransportMasksAPIKeysOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	span.End()
+	parent.End()
 
+	if gotTraceparent != "" {
+		t.Fatalf("trace context leaked upstream: %q", gotTraceparent)
+	}
 	ended := rec.Ended()
-	if len(ended) != 1 || len(ended[0].Events()) != 1 {
-		t.Fatalf("want one span with one exchange event")
+	if len(ended) != 2 {
+		t.Fatalf("want the CLIENT span and its parent, got %d spans", len(ended))
+	}
+	httpSpan := ended[0]
+	if httpSpan.SpanKind() != trace.SpanKindClient || httpSpan.Parent().SpanID() != parent.SpanContext().SpanID() || httpSpan.Name() != "HTTP POST" {
+		t.Fatalf("http span: kind=%v name=%q", httpSpan.SpanKind(), httpSpan.Name())
 	}
 	all := ""
-	for _, kv := range ended[0].Events()[0].Attributes {
+	for _, kv := range httpSpan.Attributes() {
 		all += string(kv.Key) + "=" + kv.Value.Emit() + "\n"
 	}
 	for _, leak := range []string{"Bearer sk-1234567890abcdef", "short\""} {
 		if strings.Contains(all, leak) {
-			t.Fatalf("credential leaked (%s):\n%s", leak, all)
+			t.Fatalf("api key leaked (%s):\n%s", leak, all)
 		}
 	}
-	for _, want := range []string{"Bearer sk-1***cdef(len=19)", "***(len=5)", "application/json", "req-123", "api_key=sk-1234567890abcdef", "hunter2", "model=m", "session=abcdefghijklmnopqrstuvwxyz", "tok-abcdefghijkl", "http.response.status_code=418"} {
+	for _, want := range []string{"Bearer sk-1***cdef(len=19)", "***(len=5)", "application/json", "req-123", "model=m",
+		"session=abcdefghijklmnopqrstuvwxyz", "tok-abcdefghijkl", "http.response.status_code=418", "http.request.method=POST"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("missing %q in:\n%s", want, all)
 		}
 	}
-	if spanAttrs(ended[0])[attrHTTPStatus].AsInt64() != http.StatusTeapot {
-		t.Fatal("last exchange not on span attributes")
-	}
 
-	// Without a recording span the transport is a pass-through, and errors are recorded.
+	// Without a recording span the transport is a pass-through.
 	if _, err := client.Get(srv.URL); err != nil {
 		t.Fatal(err)
 	}
-	ctx, span = loomTracer().Start(context.Background(), "broken")
+	if len(rec.Ended()) != 2 {
+		t.Fatal("a request outside any span opened one")
+	}
+	// Transport errors end the CLIENT span with an error status.
+	ctx, parent = loomTracer().Start(context.Background(), "broken")
 	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:1/", nil)
 	if _, err := TracingHTTPClient(nil).Do(req); err == nil {
 		t.Fatal("expected a connection error")
 	}
-	span.End()
-	if spanAttrs(rec.Ended()[1])[attrErrorMessage].AsString() == "" {
-		t.Fatal("transport error not recorded")
+	parent.End()
+	if got := rec.Ended()[2]; got.SpanKind() != trace.SpanKindClient || got.Status().Code != codes.Error {
+		t.Fatalf("transport error not recorded: %v %v", got.SpanKind(), got.Status())
 	}
 }
 
