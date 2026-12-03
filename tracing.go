@@ -269,7 +269,7 @@ func finalizeLLMSpan(span trace.Span, resp *ChatResponse, captureContent bool, e
 		}
 	}
 	if err != nil {
-		recordSpanError(span, err)
+		recordSpanOutcome(span, err)
 		span.End()
 		return
 	}
@@ -338,7 +338,8 @@ func startToolSpan(ctx context.Context, call ToolCall, info *ToolInfo, captureCo
 }
 
 // finalizeToolSpan closes a tool. A non-nil invokeErr sets Status=Error, records the
-// error, and marks tool.call.status="failed"; otherwise Status is Ok with
+// error, and marks tool.call.status="failed", unless it is a cancellation, which marks
+// "cancelled" and leaves the status Unset (see recordSpanOutcome); otherwise Status is Ok with
 // tool.call.status="ok". With captureContent the output is recorded either way, since a
 // failing tool may still have produced text the model sees.
 func finalizeToolSpan(span trace.Span, output string, captureContent bool, invokeErr error) {
@@ -346,8 +347,12 @@ func finalizeToolSpan(span trace.Span, output string, captureContent bool, invok
 		span.SetAttributes(attribute.String(attrGenAIToolResult, output))
 	}
 	if invokeErr != nil {
-		span.SetAttributes(attribute.String(attrGenAIToolFinished, "failed"))
-		recordSpanError(span, invokeErr)
+		if IsCancelError(invokeErr) {
+			span.SetAttributes(attribute.String(attrGenAIToolFinished, "cancelled"))
+		} else {
+			span.SetAttributes(attribute.String(attrGenAIToolFinished, "failed"))
+		}
+		recordSpanOutcome(span, invokeErr)
 		span.End()
 		return
 	}
@@ -480,11 +485,28 @@ func startStepSpan(ctx context.Context, path, label string) (context.Context, tr
 // finalizeStepSpan is called when a Step closure returns.
 func finalizeStepSpan(span trace.Span, fnErr error) {
 	if fnErr != nil {
-		recordSpanError(span, fnErr)
+		recordSpanOutcome(span, fnErr)
 	} else {
 		span.SetStatus(codes.Ok, "")
 	}
 	span.End()
+}
+
+// attrLoomCancelled marks a model call, tool or step the turn's cancellation interrupted.
+const attrLoomCancelled = "loom.cancelled"
+
+// recordSpanOutcome records how a model call, tool or step ended with err. A
+// cancellation (IsCancelError: the user stopped, the turn timed out, the host shut down
+// or an external control plane cancelled it) is not an error of that operation: like the
+// cancelled turn's AGENT span, the status stays Unset, loom.cancelled=true and a
+// "cancelled" event keep the cause. Anything else is recorded as an error.
+func recordSpanOutcome(span trace.Span, err error) {
+	if IsCancelError(err) {
+		span.SetAttributes(attribute.Bool(attrLoomCancelled, true))
+		span.AddEvent("cancelled", trace.WithAttributes(attribute.String(attrErrorMessage, err.Error())))
+		return
+	}
+	recordSpanError(span, err)
 }
 
 func recordSpanError(span trace.Span, err error) {
