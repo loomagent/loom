@@ -15,7 +15,7 @@ func testModel(t *testing.T, handler http.HandlerFunc) *Model {
 	server := httptest.NewTestServer(t, handler)
 	m, err := New(Config{
 		APIKey:     "test",
-		BaseURL:    server.URL + "/api/v1",
+		BaseURL:    "https://example.com" + "/api/v1",
 		ModelName:  "x-ai/grok-4.3",
 		HTTPClient: server.Client(),
 		Retry:      &loom.RetryConfig{Mode: loom.RetryModeDisabled},

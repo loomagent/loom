@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 
 	"github.com/loomagent/loom"
 )
@@ -22,7 +22,7 @@ func testModel(t *testing.T, handler http.HandlerFunc) *Model {
 	server := httptest.NewTestServer(t, handler)
 	model, err := New(Config{
 		APIKey:     "test",
-		BaseURL:    server.URL,
+		BaseURL:    "https://example.com",
 		HTTPClient: server.Client(),
 		ModelName:  "deepseek-chat",
 		Retry:      &loom.RetryConfig{Mode: loom.RetryModeDisabled},

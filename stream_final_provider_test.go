@@ -79,7 +79,7 @@ func TestUserFinalDeltasPassThroughRealProviderAdapter(t *testing.T) {
 			}
 			_, _ = io.WriteString(w, "data: [DONE]\n\n")
 		}))
-		model, err := deepseek.New(deepseek.Config{APIKey: "test-only", ModelName: "contract-fixture", BaseURL: server.URL, HTTPClient: server.Client(), Capabilities: &loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{loom.ReasoningEffortHigh}}})
+		model, err := deepseek.New(deepseek.Config{APIKey: "test-only", ModelName: "contract-fixture", BaseURL: "https://example.com", HTTPClient: server.Client(), Capabilities: &loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{loom.ReasoningEffortHigh}}})
 		if err != nil {
 			t.Fatal(err)
 		}

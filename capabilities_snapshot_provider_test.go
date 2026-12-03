@@ -54,7 +54,7 @@ func TestProviderCapabilitiesStayAtConstruction(t *testing.T) {
 						_, _ = io.WriteString(w, `{"model":"fake-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
 					}))
 					caps := loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"high", "low"}}
-					model, err := provider.newModel(server.URL, server.Client(), &caps)
+					model, err := provider.newModel("https://example.com", server.Client(), &caps)
 					if err != nil {
 						t.Fatal(err)
 					}

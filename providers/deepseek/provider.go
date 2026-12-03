@@ -1,6 +1,6 @@
 // Package deepseek implements loom.ChatModel using the DeepSeek wire protocol
 // (an OpenAI-compatible chat completions API) on top of the official
-// github.com/openai/openai-go/v3 SDK.
+// github.com/openai/openai-go/v4 SDK.
 //
 // DeepSeek-specific differences from the plain OpenAI protocol, which is why
 // this does not reuse the openrouter package:
@@ -34,9 +34,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/shared"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/shared"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/internal/openaicompat"

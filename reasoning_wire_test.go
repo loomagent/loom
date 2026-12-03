@@ -17,7 +17,7 @@ func TestDeclaredNativeEffortsReachProviderUnchanged(t *testing.T) {
 	for _, provider := range []string{"ark", "deepseek", "openrouter", "zhipuai"} {
 		t.Run(provider, func(t *testing.T) {
 			calls := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				var body map[string]any
 				if err := json.UnmarshalRead(r.Body, &body); err != nil {
@@ -39,13 +39,13 @@ func TestDeclaredNativeEffortsReachProviderUnchanged(t *testing.T) {
 			var err error
 			switch provider {
 			case "ark":
-				model, err = ark.New(ark.Config{APIKey: "test", ModelName: "manual-model", BaseURL: server.URL, Capabilities: caps})
+				model, err = ark.New(ark.Config{APIKey: "test", ModelName: "manual-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Capabilities: caps})
 			case "deepseek":
-				model, err = deepseek.New(deepseek.Config{APIKey: "test", ModelName: "manual-model", BaseURL: server.URL, Capabilities: caps})
+				model, err = deepseek.New(deepseek.Config{APIKey: "test", ModelName: "manual-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Capabilities: caps})
 			case "openrouter":
-				model, err = openrouter.New(openrouter.Config{APIKey: "test", ModelName: "manual-model", BaseURL: server.URL, Capabilities: caps})
+				model, err = openrouter.New(openrouter.Config{APIKey: "test", ModelName: "manual-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Capabilities: caps})
 			case "zhipuai":
-				model, err = zhipuai.New(zhipuai.Config{APIKey: "test", ModelName: "manual-model", BaseURL: server.URL, Capabilities: caps})
+				model, err = zhipuai.New(zhipuai.Config{APIKey: "test", ModelName: "manual-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Capabilities: caps})
 			}
 			if err != nil {
 				t.Fatal(err)

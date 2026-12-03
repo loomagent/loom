@@ -40,7 +40,7 @@ func TestZhipuSchemaUpgradeBeyondDeclaredCapabilities(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var schemaCalls, objectCalls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
 					Model    string `json:"model"`
 					Messages []struct {
@@ -126,7 +126,7 @@ func TestZhipuSchemaUpgradeBeyondDeclaredCapabilities(t *testing.T) {
 				if caps.StructuredOutput != "" {
 					t.Fatalf("business structured gate leaked into probe: %+v", caps)
 				}
-				return zhipuai.New(zhipuai.Config{APIKey: "test", ModelName: "glm-5.3", BaseURL: server.URL, Capabilities: &caps, Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
+				return zhipuai.New(zhipuai.Config{APIKey: "test", ModelName: "glm-5.3", BaseURL: "https://example.com", HTTPClient: server.Client(), Capabilities: &caps, Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
 			})
 			report, err := Probe(t.Context(), builder, Options{DeclaredCapabilities: &declared})
 			if err != nil {
@@ -179,7 +179,7 @@ func TestZhipuUpstreamFailurePreservesPriorStructuredEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var objectCalls, schemaCalls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
 					ResponseFormat struct {
 						Type string `json:"type"`
@@ -214,7 +214,7 @@ func TestZhipuUpstreamFailurePreservesPriorStructuredEvidence(t *testing.T) {
 			}))
 			defer server.Close()
 			builder := BuilderFunc(func(_ context.Context, caps loom.ModelCapabilities) (loom.ChatModel, error) {
-				return zhipuai.New(zhipuai.Config{APIKey: "test", ModelName: "glm-5.3", BaseURL: server.URL, Capabilities: &caps, Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
+				return zhipuai.New(zhipuai.Config{APIKey: "test", ModelName: "glm-5.3", BaseURL: "https://example.com", HTTPClient: server.Client(), Capabilities: &caps, Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
 			})
 			declared := loom.ModelCapabilities{StructuredOutput: loom.StructuredOutputJSONSchema, Reasoning: loom.ReasoningSupportAlwaysOn}
 			// Upstream errors belong to their checks. Probe can finish the audit

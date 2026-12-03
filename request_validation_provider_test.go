@@ -76,7 +76,7 @@ func TestUserCannotSendChatWithoutUserMessage(t *testing.T) {
 							w.Header().Set("Content-Type", "application/json")
 							_, _ = io.WriteString(w, `{"model":"fake-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
 						}))
-						model, err := provider.newModel(server.URL, server.Client())
+						model, err := provider.newModel("https://example.com", server.Client())
 						if err != nil {
 							t.Fatal(err)
 						}

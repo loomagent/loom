@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/deepseek"
@@ -23,7 +23,7 @@ func TestDeepSeekSchemaUpgradeBeyondDeclaredCapabilities(t *testing.T) {
 	for _, behavior := range []string{"reject", "support", "ignore", "unavailable"} {
 		t.Run(behavior, func(t *testing.T) {
 			var schemaCalls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				var req struct {
 					Thinking *struct {
@@ -97,7 +97,7 @@ func TestDeepSeekSchemaUpgradeBeyondDeclaredCapabilities(t *testing.T) {
 			}))
 			defer server.Close()
 			builder := BuilderFunc(func(_ context.Context, caps loom.ModelCapabilities) (loom.ChatModel, error) {
-				return deepseek.New(deepseek.Config{APIKey: "test", BaseURL: server.URL, ModelName: "deepseek-flash", Capabilities: &caps, Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
+				return deepseek.New(deepseek.Config{APIKey: "test", BaseURL: "https://example.com", HTTPClient: server.Client(), ModelName: "deepseek-flash", Capabilities: &caps, Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
 			})
 			declared := loom.ModelCapabilities{StructuredOutput: loom.StructuredOutputJSONObject, Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{loom.ReasoningEffortHigh}}
 			report, err := Probe(t.Context(), builder, Options{
