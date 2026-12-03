@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	backoff "github.com/cenkalti/backoff/v5"
+	backoff "github.com/cenkalti/backoff/v7"
 )
 
 // ErrorClass is the semantic class of an LLM provider error.
@@ -241,7 +241,7 @@ func normalizedRetryConfig(config *RetryConfig) (*RetryConfig, error) {
 	return config, nil
 }
 
-// newBackoff builds the backoff schedule. backoff/v5 bounds no total duration by default;
+// newBackoff builds the backoff schedule. backoff/v7 bounds no total duration by default;
 // the outer ctx and MaxRetries do that.
 func (c *RetryConfig) newBackoff() *backoff.ExponentialBackOff {
 	bo := backoff.NewExponentialBackOff()

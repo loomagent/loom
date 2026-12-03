@@ -1,6 +1,6 @@
 // Package openaicompat holds the chat-completions translation shared by the
 // providers that speak the OpenAI wire format through
-// github.com/openai/openai-go/v3: deepseek, openrouter, and zhipuai.
+// github.com/openai/openai-go/v4: deepseek, openrouter, and zhipuai.
 //
 // Only translation that is identical across those providers lives here. A
 // provider keeps whatever differs between them — request shape, extra fields,
@@ -21,11 +21,11 @@ import (
 	"maps"
 	"net/http"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/packages/respjson"
-	"github.com/openai/openai-go/v3/shared"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/packages/respjson"
+	"github.com/openai/openai-go/v4/shared"
 
 	"github.com/loomagent/loom"
 )

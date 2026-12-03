@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 
 	"github.com/loomagent/loom"
 )
@@ -54,7 +54,7 @@ func TestSchemaRequestReachesUnknownModel(t *testing.T) {
 				}
 			}))
 			caps := loom.ReasoningProbeCapabilities(false)
-			m, err := New(Config{APIKey: "test", BaseURL: server.URL + "/v1", HTTPClient: server.Client(), ModelName: "deepseek-future", Capabilities: &caps, Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
+			m, err := New(Config{APIKey: "test", BaseURL: "https://example.com" + "/v1", HTTPClient: server.Client(), ModelName: "deepseek-future", Capabilities: &caps, Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,7 +109,7 @@ func TestSchemaUpstreamErrorAndDeclaredBusinessGuard(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"error":{"message":"This response_format type is unavailable now"}}`)
 	}))
 	req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("JSON")}}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled}, StructuredOutput: &loom.StructuredOutput{Mode: loom.StructuredOutputJSONSchema, Name: "probe", Schema: &loom.Schema{Type: "object"}}}
-	m, err := New(Config{APIKey: "test", BaseURL: server.URL, HTTPClient: server.Client(), ModelName: "deepseek-flash", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
+	m, err := New(Config{APIKey: "test", BaseURL: "https://example.com", HTTPClient: server.Client(), ModelName: "deepseek-flash", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
 	if err != nil {
 		t.Fatal(err)
 	}

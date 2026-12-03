@@ -52,7 +52,7 @@ func TestModelInfoSurvivesFactoryAndPhysicalRetries(t *testing.T) {
 				ref := loom.ModelRef{InstanceID: "instance-A", SnapshotID: "snapshot-A"}
 				limiter := &recordingLimiter{}
 				policy := &loom.RetryConfig{MaxRetries: 1, InitialBackoff: time.Nanosecond, MaxBackoff: time.Nanosecond, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "wrong-input"}}}}
-				cfg := Config{Provider: provider, Ref: ref, APIKey: "fixture-key", Model: "alias", BaseURL: server.URL, HTTPClient: server.Client(), Retry: policy, AttemptLimiter: limiter, QuotaKey: "private-quota"}
+				cfg := Config{Provider: provider, Ref: ref, APIKey: "fixture-key", Model: "alias", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: policy, AttemptLimiter: limiter, QuotaKey: "private-quota"}
 				loader := &stubLoader{cfg: cfg}
 				model, err := (Factory{Loader: loader}).Build(t.Context(), "host-config-key")
 				if err != nil {
@@ -141,7 +141,7 @@ func TestModelInfoDisabledRetriesAdmitOnlyOnePhysicalRequest(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error":{"message":"down"}}`)
 			}))
 			limiter := &recordingLimiter{}
-			model, err := Build(Config{Provider: ProviderArk, Ref: loom.ModelRef{InstanceID: "account:alias", SnapshotID: "snapshot"}, APIKey: "fixture", Model: "alias", BaseURL: server.URL, HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}, AttemptLimiter: limiter, QuotaKey: "quota"})
+			model, err := Build(Config{Provider: ProviderArk, Ref: loom.ModelRef{InstanceID: "account:alias", SnapshotID: "snapshot"}, APIKey: "fixture", Model: "alias", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}, AttemptLimiter: limiter, QuotaKey: "quota"})
 			if err != nil {
 				t.Fatal(err)
 			}

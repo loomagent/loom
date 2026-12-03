@@ -11,7 +11,7 @@ import (
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/deepseek"
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 )
 
 // This is the unmodified response captured from the dev AgentGuard request.
@@ -100,7 +100,7 @@ func rejectingModel(t *testing.T, status int, body string) *deepseek.Model {
 		}
 	}))
 	model, err := deepseek.New(deepseek.Config{
-		APIKey: "fixture", ModelName: "fixture-model", BaseURL: server.URL, HTTPClient: server.Client(),
+		APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(),
 		Retry: &loom.RetryConfig{Mode: loom.RetryModeFinite, MaxRetries: 2},
 	})
 	if err != nil {

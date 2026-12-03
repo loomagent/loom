@@ -18,8 +18,8 @@ import (
 	"github.com/loomagent/loom/providers/deepseek"
 	"github.com/loomagent/loom/providers/openrouter"
 	"github.com/loomagent/loom/providers/zhipuai"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/packages/ssestream"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/packages/ssestream"
 	arkmodel "github.com/volcengine/volcengine-go-sdk/service/arkruntime/model"
 )
 
@@ -328,13 +328,13 @@ func policyModel(t *testing.T, provider string, status int, body string, sse, pa
 	var err error
 	switch provider {
 	case "deepseek":
-		model, err = deepseek.New(deepseek.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: server.URL, HTTPClient: server.Client(), Retry: retry})
+		model, err = deepseek.New(deepseek.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry})
 	case "zhipuai":
-		model, err = zhipuai.New(zhipuai.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: server.URL, HTTPClient: server.Client(), Retry: retry})
+		model, err = zhipuai.New(zhipuai.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry})
 	case "ark":
-		model, err = ark.New(ark.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: server.URL, HTTPClient: server.Client(), Retry: retry})
+		model, err = ark.New(ark.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry})
 	case "openrouter":
-		model, err = openrouter.New(openrouter.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: server.URL, HTTPClient: server.Client(), Retry: retry})
+		model, err = openrouter.New(openrouter.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry})
 	default:
 		t.Fatalf("unknown fixture provider: %s", provider)
 	}
@@ -365,7 +365,7 @@ func Test_user_sees_captured_Ark_moderation_as_failed_delivery(t *testing.T) {
 					w.Header().Set("Content-Type", contentType)
 					_, _ = w.Write(body)
 				}))
-				model, err := ark.New(ark.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: server.URL, HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
+				model, err := ark.New(ark.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
 				if err != nil {
 					t.Fatal(err)
 				}

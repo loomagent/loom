@@ -9,8 +9,8 @@ import (
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/internal/openaicompat"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/packages/ssestream"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/packages/ssestream"
 )
 
 // APIError separates the wire HTTP status from the error body's status. Once

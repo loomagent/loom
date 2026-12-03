@@ -5,7 +5,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 
-	"github.com/openai/openai-go/v3/packages/ssestream"
+	"github.com/openai/openai-go/v4/packages/ssestream"
 )
 
 // StreamErrorBody extracts structured evidence without parsing the SDK's error

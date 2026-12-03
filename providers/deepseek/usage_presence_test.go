@@ -60,7 +60,7 @@ func TestUsagePresenceOnWire(t *testing.T) {
 						_, _ = fmt.Fprintf(w, `{"model":"deepseek-future","choices":[{"message":{"content":"answer"},"finish_reason":"stop"}]%s}`, tc.usage)
 					}
 				}))
-				m, err := New(Config{APIKey: "test", BaseURL: server.URL, HTTPClient: server.Client(), ModelName: "deepseek-future", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
+				m, err := New(Config{APIKey: "test", BaseURL: "https://example.com", HTTPClient: server.Client(), ModelName: "deepseek-future", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
 				if err != nil {
 					t.Fatal(err)
 				}

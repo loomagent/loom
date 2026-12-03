@@ -139,7 +139,7 @@ func Test_user_extra_headers_reach_every_provider_constructor_and_retry(t *testi
 							respondToHeaderRequest(t, w, r)
 						}))
 						headers := map[string]string{"X-Account-Policy": "configured-value", "x-account-policy": "configured-value", "X-Extra": "second-value"}
-						model, err := constructHeaderModel(modelfactory.Config{Provider: provider, APIKey: "fake-key", Model: "fake-model", BaseURL: server.URL, HTTPClient: server.Client(), Retry: &loom.RetryConfig{MaxRetries: 4, InitialBackoff: time.Millisecond}, RequestHeaders: headers}, entry)
+						model, err := constructHeaderModel(modelfactory.Config{Provider: provider, APIKey: "fake-key", Model: "fake-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: &loom.RetryConfig{MaxRetries: 4, InitialBackoff: time.Millisecond}, RequestHeaders: headers}, entry)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -177,7 +177,7 @@ func Test_user_header_configuration_is_isolated_between_models_and_shared_client
 		var wg sync.WaitGroup
 		for _, provider := range modelfactory.ProviderValues() {
 			for _, configured := range []bool{false, true} {
-				cfg := modelfactory.Config{Provider: provider, APIKey: string(provider) + "-plain", Model: "fake-model", BaseURL: server.URL, HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}}
+				cfg := modelfactory.Config{Provider: provider, APIKey: string(provider) + "-plain", Model: "fake-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}}
 				if configured {
 					cfg.APIKey = string(provider) + "-configured"
 					cfg.RequestHeaders = map[string]string{"X-Account": cfg.APIKey}
@@ -196,7 +196,7 @@ func Test_user_header_configuration_is_isolated_between_models_and_shared_client
 			}
 		}
 		wg.Wait()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader(`{}`))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com", strings.NewReader(`{}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,7 +265,7 @@ func Test_user_extra_headers_survive_SSE_first_frame_retry(t *testing.T) {
 					}
 					respondToHeaderRequest(t, w, r)
 				}))
-				model, err := modelfactory.Build(modelfactory.Config{Provider: provider, APIKey: "fake-key", Model: "fake-model", BaseURL: server.URL, HTTPClient: server.Client(), Retry: &loom.RetryConfig{MaxRetries: 1, InitialBackoff: time.Millisecond}, RequestHeaders: map[string]string{"X-Account": "configured-value"}})
+				model, err := modelfactory.Build(modelfactory.Config{Provider: provider, APIKey: "fake-key", Model: "fake-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: &loom.RetryConfig{MaxRetries: 1, InitialBackoff: time.Millisecond}, RequestHeaders: map[string]string{"X-Account": "configured-value"}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -328,7 +328,7 @@ func Test_user_capability_probes_keep_account_request_headers(t *testing.T) {
 						"usage": map[string]any{"completion_tokens_details": map[string]any{"reasoning_tokens": tokens}},
 					})
 				}))
-				base := modelfactory.Config{Provider: provider, APIKey: "fake-key", Model: "fake-model", BaseURL: server.URL, HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}, RequestHeaders: map[string]string{"X-Probe-Account": "configured-value"}}
+				base := modelfactory.Config{Provider: provider, APIKey: "fake-key", Model: "fake-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}, RequestHeaders: map[string]string{"X-Probe-Account": "configured-value"}}
 				report, err := modelprobe.Probe(t.Context(), modelprobe.BuilderFunc(func(_ context.Context, caps loom.ModelCapabilities) (loom.ChatModel, error) {
 					cfg := base
 					cfg.Capabilities = &caps

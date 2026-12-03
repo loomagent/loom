@@ -95,7 +95,7 @@ func TestImageInputAcrossProviders(t *testing.T) {
 
 				// When a model that declared vision is asked about an image, and separately
 				// sent text only,
-				vision := newImageModel(t, provider, server.URL, server.Client(), true)
+				vision := newImageModel(t, provider, "https://example.com", server.Client(), true)
 				answer, err := vision.Chat(t.Context(), loom.ChatRequest{Messages: asking, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled}})
 				if err != nil || answer == nil || answer.Content != "ok" {
 					t.Fatalf("image request: answer=%+v error=%v", answer, err)
@@ -166,7 +166,7 @@ func TestImageInputRefusedBeforeSendingAcrossProviders(t *testing.T) {
 							w.WriteHeader(http.StatusInternalServerError)
 						}))
 						defer server.Close()
-						model := newImageModel(t, provider, server.URL, server.Client(), tc.vision)
+						model := newImageModel(t, provider, "https://example.com", server.Client(), tc.vision)
 						req := loom.ChatRequest{
 							Messages:  []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}}, tc.message},
 							Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled},

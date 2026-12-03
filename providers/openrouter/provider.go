@@ -1,5 +1,5 @@
 // Package openrouter implements loom.ChatModel on top of OpenRouter's
-// OpenAI-compatible chat completions API, through github.com/openai/openai-go/v3.
+// OpenAI-compatible chat completions API, through github.com/openai/openai-go/v4.
 //
 // Where it differs from the native OpenAI protocol, which is why it is a package of its
 // own rather than a reuse of deepseek:
@@ -23,9 +23,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/shared"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/shared"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/internal/openaicompat"

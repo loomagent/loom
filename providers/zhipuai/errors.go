@@ -12,7 +12,7 @@ import (
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/internal/openaicompat"
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 )
 
 // APIError keeps Zhipu's business code separate from HTTP status: a 429 can
