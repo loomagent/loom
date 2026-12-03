@@ -279,9 +279,14 @@ func StatusFromCloseCode(code CloseCode) (TurnStatus, bool) {
 	}
 }
 
-// IsCancelError reports whether err represents cooperative cancellation.
+// IsCancelError reports whether err represents cooperative cancellation: the run's
+// context was cancelled or timed out, the turn is already closed, or the host returns
+// ErrHostShutdown or ErrExternalCancel because it noticed the stop itself (for example
+// while admitting a model call) before the context was cancelled. ErrStalled is not a
+// cancellation: a stalled turn fails.
 func IsCancelError(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTurnClosed)
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTurnClosed) ||
+		errors.Is(err, ErrHostShutdown) || errors.Is(err, ErrExternalCancel)
 }
 
 func closeCodeFromCancelError(err error) CloseCode {
