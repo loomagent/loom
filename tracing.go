@@ -102,26 +102,14 @@ const (
 	attrErrorMessage = "error.message"
 
 	// ===== loom's own =====
-	attrLoomTurnIndex        = "loom.turn.index"
-	attrLoomTurnPath         = "loom.turn.path"
-	attrLoomConversationID   = "loom.conversation.id"
-	attrLoomStepPath         = "loom.step.path"
-	attrLoomStepLabel        = "loom.step.label"
-	attrLoomLLMPurpose       = "loom.llm.purpose"
-	attrLoomLLMCallID        = "loom.llm.call_id"
-	attrLoomLLMInvocationID  = "loom.llm.invocation_id"
-	attrLoomModelInstanceID  = "loom.model.instance_id"
-	attrLoomModelSnapshotID  = "loom.model.snapshot_id"
-	attrLoomLLMOutcome       = "loom.llm.outcome"
-	attrLoomLLMErrorClass    = "loom.llm.error_class"
-	attrLoomLLMAttempts      = "loom.llm.attempts"
-	attrLoomAttemptID        = "loom.attempt.id"
-	attrLoomAttemptOutcome   = "loom.attempt.outcome"
-	attrLoomAttemptErrClass  = "loom.attempt.error_class"
-	eventLoomAttemptStarted  = "loom.attempt.started"
-	eventLoomAttemptFinished = "loom.attempt.finished"
-	attrLoomCloseStatus      = "loom.close.status"
-	attrLoomCloseCode        = "loom.close.code"
+	attrLoomTurnIndex      = "loom.turn.index"
+	attrLoomTurnPath       = "loom.turn.path"
+	attrLoomConversationID = "loom.conversation.id"
+	attrLoomStepPath       = "loom.step.path"
+	attrLoomStepLabel      = "loom.step.label"
+	attrLoomLLMPurpose     = "loom.llm.purpose"
+	attrLoomCloseStatus    = "loom.close.status"
+	attrLoomCloseCode      = "loom.close.code"
 )
 
 // gen_ai.span.kind values.
@@ -260,59 +248,7 @@ func startLLMSpan(ctx context.Context, model ChatModel, req ChatRequest, purpose
 			attrs = append(attrs, attribute.String(attrGenAIToolDefinitions, marshalForSpan(otelToolDefinitions(req.Tools))))
 		}
 	}
-	// The invocation exists before the span does: callModelOnce, StreamLLMToStep and
-	// StreamFinalToStep all prepare it first. Writing its IDs here lets a host join the
-	// span to its own lifecycle journal without another lookup.
-	if inv := InvocationFromContext(ctx); inv.InvocationID != "" {
-		attrs = append(attrs,
-			attribute.String(attrLoomLLMCallID, inv.CallID),
-			attribute.String(attrLoomLLMInvocationID, inv.InvocationID),
-		)
-		if ref := inv.ModelInfo.Ref; ref.InstanceID != "" || ref.SnapshotID != "" {
-			attrs = append(attrs,
-				attribute.String(attrLoomModelInstanceID, ref.InstanceID),
-				attribute.String(attrLoomModelSnapshotID, ref.SnapshotID),
-			)
-		}
-	}
-	ctx, span := startSpan(ctx, name, trace.SpanKindClient, attrs...)
-	return context.WithValue(ctx, llmSpanKey{}, span), span
-}
-
-// llmSpanKey marks the LLM span of the current model call, so lifecycle records
-// annotate that span and never a parent that merely happens to be in ctx.
-type llmSpanKey struct{}
-
-// annotateLLMSpan mirrors a lifecycle event onto the LLM span: attempts become span
-// events, the terminal record sets the outcome. It touches the span only; delivery
-// to the observer is unaffected.
-func annotateLLMSpan(ctx context.Context, event LifecycleEvent, attempts int) {
-	span, _ := ctx.Value(llmSpanKey{}).(trace.Span)
-	if span == nil || !span.IsRecording() {
-		return
-	}
-	switch event.Kind {
-	case "attempt_started":
-		span.AddEvent(eventLoomAttemptStarted, trace.WithAttributes(attribute.String(attrLoomAttemptID, event.AttemptID)))
-	case "attempt_finished":
-		attrs := []attribute.KeyValue{
-			attribute.String(attrLoomAttemptID, event.AttemptID),
-			attribute.String(attrLoomAttemptOutcome, event.Outcome),
-		}
-		if event.Err != nil {
-			attrs = append(attrs, attribute.String(attrLoomAttemptErrClass, event.ErrorClass.String()))
-		}
-		span.AddEvent(eventLoomAttemptFinished, trace.WithAttributes(attrs...))
-	case "call_finished":
-		attrs := []attribute.KeyValue{
-			attribute.String(attrLoomLLMOutcome, event.Outcome),
-			attribute.Int(attrLoomLLMAttempts, attempts),
-		}
-		if event.Err != nil {
-			attrs = append(attrs, attribute.String(attrLoomLLMErrorClass, event.ErrorClass.String()))
-		}
-		span.SetAttributes(attrs...)
-	}
+	return startSpan(ctx, name, trace.SpanKindClient, attrs...)
 }
 
 // finalizeLLMSpan fills the response attributes and ends the span when the call
