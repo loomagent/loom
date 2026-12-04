@@ -110,6 +110,8 @@ const (
 	attrLoomLLMPurpose       = "loom.llm.purpose"
 	attrLoomLLMCallID        = "loom.llm.call_id"
 	attrLoomLLMInvocationID  = "loom.llm.invocation_id"
+	attrLoomModelInstanceID  = "loom.model.instance_id"
+	attrLoomModelSnapshotID  = "loom.model.snapshot_id"
 	attrLoomLLMOutcome       = "loom.llm.outcome"
 	attrLoomLLMErrorClass    = "loom.llm.error_class"
 	attrLoomLLMAttempts      = "loom.llm.attempts"
@@ -266,6 +268,12 @@ func startLLMSpan(ctx context.Context, model ChatModel, req ChatRequest, purpose
 			attribute.String(attrLoomLLMCallID, inv.CallID),
 			attribute.String(attrLoomLLMInvocationID, inv.InvocationID),
 		)
+		if ref := inv.ModelInfo.Ref; ref.InstanceID != "" || ref.SnapshotID != "" {
+			attrs = append(attrs,
+				attribute.String(attrLoomModelInstanceID, ref.InstanceID),
+				attribute.String(attrLoomModelSnapshotID, ref.SnapshotID),
+			)
+		}
 	}
 	ctx, span := startSpan(ctx, name, trace.SpanKindClient, attrs...)
 	return context.WithValue(ctx, llmSpanKey{}, span), span

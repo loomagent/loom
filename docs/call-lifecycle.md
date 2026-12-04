@@ -74,7 +74,7 @@ this lifecycle and continue to omit unmetered calls.
 ## Tracing correlation
 
 Each LLM span (`chat <model>`) carries `loom.llm.call_id` and `loom.llm.invocation_id`, the
-same IDs the observer receives, so a host can join a span to its own lifecycle journal.
+same IDs the observer receives (plus `loom.model.instance_id` / `loom.model.snapshot_id` when the model is bound to a `ModelRef`), so a host can join a span to its own lifecycle journal.
 Physical attempts appear as `loom.attempt.started` / `loom.attempt.finished` span events
 (`loom.attempt.id`, `loom.attempt.outcome`, `loom.attempt.error_class`). When the call ends
 the span gets `loom.llm.outcome`, `loom.llm.attempts` and, on failure, `loom.llm.error_class`.

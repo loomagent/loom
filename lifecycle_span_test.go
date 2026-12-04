@@ -19,7 +19,10 @@ type retryingModel struct {
 	policy mockClassifier
 }
 
-func (m *retryingModel) Name() string                    { return m.name }
+func (m *retryingModel) Name() string { return m.name }
+func (m *retryingModel) ModelInfo() ModelInfo {
+	return ModelInfo{Ref: ModelRef{InstanceID: "inst-" + m.name, SnapshotID: "snap-" + m.name}}
+}
 func (m *retryingModel) Capabilities() ModelCapabilities { return ModelCapabilities{} }
 func (m *retryingModel) Stream(context.Context, ChatRequest) (Stream, error) {
 	return nil, io.EOF
@@ -86,6 +89,9 @@ func TestLLMSpanCarriesLifecycleIdentityAcrossRetryAndFailover(t *testing.T) {
 			t.Fatal("failover must keep the call id")
 		}
 		callID = attrs[attrLoomLLMCallID].AsString()
+		if attrs[attrLoomModelInstanceID].AsString() != ev.Invocation.ModelInfo.Ref.InstanceID || attrs[attrLoomModelSnapshotID].AsString() != ev.Invocation.ModelInfo.Ref.SnapshotID || attrs[attrLoomModelSnapshotID].AsString() == "" {
+			t.Fatalf("span %d model ref does not match lifecycle record", i)
+		}
 		if got := attrs[attrLoomLLMOutcome].AsString(); got != ev.Outcome {
 			t.Fatalf("span %d outcome = %q, want %q", i, got, ev.Outcome)
 		}
