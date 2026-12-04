@@ -52,11 +52,11 @@ type Input struct {
 	Origin        string        `json:"origin,omitempty"`
 	Title         string        `json:"title,omitempty"`
 	Snippet       string        `json:"snippet,omitempty"`
-	SearchDate    DateEvidence  `json:"search_date,omitempty"`
-	PublishedDate PublishedDate `json:"published_date,omitempty"`
+	SearchDate    DateEvidence  `json:"search_date"`
+	PublishedDate PublishedDate `json:"published_date"`
 	Summary       string        `json:"summary,omitempty"`
 	Tier          string        `json:"tier,omitempty"`
-	Discovery     Discovery     `json:"discovery,omitempty"`
+	Discovery     Discovery     `json:"discovery"`
 	HasContent    bool          `json:"has_content,omitempty"`
 }
 
@@ -69,11 +69,11 @@ type Source struct {
 	Origin        string        `json:"origin,omitempty"`
 	Title         string        `json:"title,omitempty"`
 	Snippet       string        `json:"snippet,omitempty"`
-	SearchDate    DateEvidence  `json:"search_date,omitempty"`
-	PublishedDate PublishedDate `json:"published_date,omitempty"`
+	SearchDate    DateEvidence  `json:"search_date"`
+	PublishedDate PublishedDate `json:"published_date"`
 	Summary       string        `json:"summary,omitempty"`
 	Tier          string        `json:"tier,omitempty"`
-	Discovery     Discovery     `json:"discovery,omitempty"`
+	Discovery     Discovery     `json:"discovery"`
 	HasContent    bool          `json:"has_content,omitempty"`
 }
 
