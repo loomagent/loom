@@ -38,10 +38,10 @@ type PublishedDate struct {
 
 // Discovery records where a source was first encountered.
 type Discovery struct {
-	TurnIndex uint64 `json:"turn_index,omitempty"`
+	TurnIndex uint64 `json:"turn_index,omitzero"`
 	Tool      string `json:"tool,omitempty"`
 	Phase     string `json:"phase,omitempty"`
-	Round     uint64 `json:"round,omitempty"`
+	Round     uint64 `json:"round,omitzero"`
 }
 
 // Input is one source observation. Origin is application-defined; common
@@ -52,12 +52,12 @@ type Input struct {
 	Origin        string        `json:"origin,omitempty"`
 	Title         string        `json:"title,omitempty"`
 	Snippet       string        `json:"snippet,omitempty"`
-	SearchDate    DateEvidence  `json:"search_date,omitempty"`
-	PublishedDate PublishedDate `json:"published_date,omitempty"`
+	SearchDate    DateEvidence  `json:"search_date,omitzero"`
+	PublishedDate PublishedDate `json:"published_date,omitzero"`
 	Summary       string        `json:"summary,omitempty"`
 	Tier          string        `json:"tier,omitempty"`
-	Discovery     Discovery     `json:"discovery,omitempty"`
-	HasContent    bool          `json:"has_content,omitempty"`
+	Discovery     Discovery     `json:"discovery,omitzero"`
+	HasContent    bool          `json:"has_content,omitzero"`
 }
 
 // Source is the storage-neutral canonical record.
@@ -69,12 +69,12 @@ type Source struct {
 	Origin        string        `json:"origin,omitempty"`
 	Title         string        `json:"title,omitempty"`
 	Snippet       string        `json:"snippet,omitempty"`
-	SearchDate    DateEvidence  `json:"search_date,omitempty"`
-	PublishedDate PublishedDate `json:"published_date,omitempty"`
+	SearchDate    DateEvidence  `json:"search_date,omitzero"`
+	PublishedDate PublishedDate `json:"published_date,omitzero"`
 	Summary       string        `json:"summary,omitempty"`
 	Tier          string        `json:"tier,omitempty"`
-	Discovery     Discovery     `json:"discovery,omitempty"`
-	HasContent    bool          `json:"has_content,omitempty"`
+	Discovery     Discovery     `json:"discovery,omitzero"`
+	HasContent    bool          `json:"has_content,omitzero"`
 }
 
 // Candidate is a normalized, unique input passed to Store. Stores may assume
@@ -94,9 +94,9 @@ type StoredRef struct {
 // inputs share Seq and ID. Created is true only on the first input
 // that created the canonical source, so counting Created never double-counts.
 type Ref struct {
-	Seq     uint64 `json:"seq,omitempty"`
+	Seq     uint64 `json:"seq,omitzero"`
 	ID      string `json:"id,omitempty"`
-	Created bool   `json:"created,omitempty"`
+	Created bool   `json:"created,omitzero"`
 }
 
 // Store atomically registers a normalized batch inside one namespace.
