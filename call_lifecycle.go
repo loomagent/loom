@@ -82,6 +82,7 @@ type invocationState struct {
 	observer LifecycleObserver
 	active   bool
 	failure  error
+	attempts int
 }
 
 func WithLifecycleObserver(ctx context.Context, observer LifecycleObserver) context.Context {
@@ -133,10 +134,15 @@ func recordLifecycle(ctx context.Context, event LifecycleEvent) error {
 	}
 	state.mu.Lock()
 	observer := state.observer
+	if event.Kind == "attempt_started" {
+		state.attempts++
+	}
+	attempts := state.attempts
 	state.mu.Unlock()
 	if observer == nil {
 		return nil
 	}
+	annotateLLMSpan(ctx, event, attempts)
 	if err := observer.Record(ctx, event); err != nil {
 		failure := &ObservationError{Err: err}
 		state.mu.Lock()

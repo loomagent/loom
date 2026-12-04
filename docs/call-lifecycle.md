@@ -70,3 +70,13 @@ configuration before first use, enforce ownership/fencing atomically with writes
 keep referenced snapshots through its retention policy, and provide its own
 resolution and bounded query APIs. Usage events and accounting are separate from
 this lifecycle and continue to omit unmetered calls.
+
+## Tracing correlation
+
+Each LLM span (`chat <model>`) carries `loom.llm.call_id` and `loom.llm.invocation_id`, the
+same IDs the observer receives, so a host can join a span to its own lifecycle journal.
+Physical attempts appear as `loom.attempt.started` / `loom.attempt.finished` span events
+(`loom.attempt.id`, `loom.attempt.outcome`, `loom.attempt.error_class`). When the call ends
+the span gets `loom.llm.outcome`, `loom.llm.attempts` and, on failure, `loom.llm.error_class`.
+Failover produces one span per invocation, all with the same call ID. Only the LLM span is
+annotated; a span that merely encloses an observed call is left untouched.
