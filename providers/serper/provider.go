@@ -77,7 +77,7 @@ func New(apiKey string, options ...Option) *Client {
 
 type searchRequest struct {
 	Query      string `json:"q"`
-	NumResults int    `json:"num,omitempty"`
+	NumResults int    `json:"num,omitzero"`
 }
 
 type searchResponse struct {
@@ -90,7 +90,7 @@ type result struct {
 	Link     string `json:"link"`
 	Snippet  string `json:"snippet"`
 	Date     string `json:"date,omitempty"`
-	Position int    `json:"position,omitempty"`
+	Position int    `json:"position,omitzero"`
 }
 
 // Search implements web.WebSearcher.

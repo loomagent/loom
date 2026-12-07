@@ -47,7 +47,7 @@ type SearchResult struct {
 	Snippet     string            `json:"snippet,omitempty"`
 	Date        string            `json:"date,omitempty"`
 	DateSource  string            `json:"dateSource,omitempty"`
-	Position    int               `json:"position,omitempty"`
+	Position    int               `json:"position,omitzero"`
 	PublishedAt *time.Time        `json:"publishedAt,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
 }

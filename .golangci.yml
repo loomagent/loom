@@ -48,13 +48,6 @@ linters:
       - path-except: _test\.go
         linters: [forbidigo]
 
-      # Input and Source always carry these nested evidence objects today.
-      # Whether to omit them when empty changes the stored JSON, so it is a
-      # wire-format decision rather than a lint fix.
-      - path: sourceregistry/types\.go
-        linters: [modernize]
-        text: 'omitzero:'
-
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

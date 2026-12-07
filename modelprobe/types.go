@@ -72,8 +72,8 @@ type Evidence struct {
 	SentParametersKnown bool             `json:"sent_parameters_known"`
 
 	ReasoningTokensKnown bool              `json:"reasoning_tokens_known"`
-	ReasoningTokens      uint64            `json:"reasoning_tokens,omitempty"`
-	ReasoningContent     bool              `json:"reasoning_content,omitempty"`
+	ReasoningTokens      uint64            `json:"reasoning_tokens"`
+	ReasoningContent     bool              `json:"reasoning_content"`
 	FinishReason         loom.FinishReason `json:"finish_reason,omitempty"`
 	ResponsePreview      string            `json:"response_preview,omitempty"`
 	Error                string            `json:"error,omitempty"`
