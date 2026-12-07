@@ -146,3 +146,20 @@ func TestHTTPErrorKeepsAShortBody(t *testing.T) {
 		t.Fatalf("message = %q", message)
 	}
 }
+
+func TestSearchOmitsZeroLimit(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := jsonv2.UnmarshalDecode(jsontext.NewDecoder(r.Body), &request); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if _, ok := request["num"]; ok {
+			t.Errorf("unexpected num in request: %#v", request)
+		}
+		_, _ = w.Write([]byte(`{"organic":[{"title":"Loom","link":"https://example.com","snippet":"Agent runtime"}]}`))
+	})
+
+	if _, err := client.Search(t.Context(), web.SearchRequest{Query: "loom agents"}); err != nil {
+		t.Fatal(err)
+	}
+}

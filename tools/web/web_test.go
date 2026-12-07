@@ -114,3 +114,13 @@ func TestReaderToolRejectsUnsafeSchemes(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchResultOmitsZeroPosition(t *testing.T) {
+	got, err := jsonv2.Marshal(SearchResult{URL: "https://example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != `{"url":"https://example.com"}` {
+		t.Fatalf("got %s", got)
+	}
+}

@@ -28,9 +28,9 @@ func TestJSONZeroValueOmission(t *testing.T) {
 			want:  `{"url":"https://example.com"}`,
 		},
 		{
-			name:  "discovery_zero_numbers_omitted",
+			name:  "discovery_preserves_zero_turn_index_omits_zero_round",
 			value: sourceregistry.Discovery{Tool: "web_search"},
-			want:  `{"tool":"web_search"}`,
+			want:  `{"turn_index":0,"tool":"web_search"}`,
 		},
 		{
 			name:  "ref_zero_fields_omitted",

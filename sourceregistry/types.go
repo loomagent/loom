@@ -38,7 +38,7 @@ type PublishedDate struct {
 
 // Discovery records where a source was first encountered.
 type Discovery struct {
-	TurnIndex uint64 `json:"turn_index,omitzero"`
+	TurnIndex uint64 `json:"turn_index"`
 	Tool      string `json:"tool,omitempty"`
 	Phase     string `json:"phase,omitempty"`
 	Round     uint64 `json:"round,omitzero"`
