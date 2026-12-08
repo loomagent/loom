@@ -252,7 +252,7 @@ func TestTracingTransportOpensClientSpansAndMasksAPIKeysOnly(t *testing.T) {
 		t.Fatalf("want the CLIENT span and its parent, got %d spans", len(ended))
 	}
 	httpSpan := ended[0]
-	if httpSpan.SpanKind() != trace.SpanKindClient || httpSpan.Parent().SpanID() != parent.SpanContext().SpanID() || httpSpan.Name() != "HTTP POST" {
+	if httpSpan.SpanKind() != trace.SpanKindClient || httpSpan.Parent().SpanID() != parent.SpanContext().SpanID() || httpSpan.Name() != http.MethodPost {
 		t.Fatalf("http span: kind=%v name=%q", httpSpan.SpanKind(), httpSpan.Name())
 	}
 	all := ""
