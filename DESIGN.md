@@ -152,8 +152,8 @@ const (
 type ItemError struct {
     Code    string // open enum,业务可扩
     Message string // 有 FailureError 时是其 Model 文案,否则是原始错误文本
-    Public  *PublicFacing `json:",omitempty"` // 可公开文案,来自 FailureError.Public
-    Detail  string        `json:"-"`          // 原始错误文本,序列化永不带出
+    Public  PublicKey `json:",omitzero"` // 产品定义的公开结果键,来自 FailureError.Public
+    Detail  string    `json:"-"`         // 原始错误文本,序列化永不带出
 }
 ```
 
@@ -193,7 +193,7 @@ type CloseReason struct {
     Code    CloseCode // 细分原因(封闭枚举)
     Message string    // 恒为原始错误文本
     Cause   error
-    Public  *PublicFacing `json:",omitempty"` // 可公开文案,按 FailureOf(Cause) 填
+    Public  PublicKey `json:",omitzero"` // 产品定义的公开结果键,按 FailureOf(Cause) 填
 }
 
 type CloseCode string
@@ -390,26 +390,29 @@ var (
   400),调用点拿不到 `ChatResponse`。provider 负责把自己官方的错误类型映射到后者,
   上层 policy 不应匹配 provider 私有文案。
 
-### 5.5 失败文案的三份内容(FailureError)
+### 5.5 一次失败的三份内容(FailureError)
 
-多租户产品里,一次失败往往需要三份不同文案:运维看原文(含供应商、端点等内情);
-模型看不带供应商信息的说明——工具结果可能被公开,且模型会复述所见;可公开部分是
-产品写好的文案,loom 不关心最终读者是谁。loom 只提供承载机制,不认识任何产品
-文案,也不做字符串脱敏与关键词识别。
+多租户产品里,一次失败往往需要三份不同内容:运维看原文(含供应商、端点等内情);
+模型看不带供应商信息的说明——工具结果可能被公开,且模型会复述所见;最终读者看到
+什么由产品决定。loom 只提供承载机制,不认识任何产品文案,也不做字符串脱敏与关键词
+识别。
+
+公开部分只承载**键**,不承载文案:`PublicKey` 是产品自己词汇表里的标识(文案目录
+条目名、错误码等),loom 原样携带,不渲染、不解释、不校验。这样任何持久化的 turn、
+item 与事件里都不会出现现成的公开文案,产品在自己的出口按当前文案目录渲染,文案
+改动不需要迁移历史数据。空键表示产品未声明,读者按 ItemError.Code / CloseReason.Code
+自行兜底。
 
 ```go
-type PublicFacing struct {
-    Code    string // 机器可读,产品侧路由用
-    Message string // 已写好的可公开文案
-}
+type PublicKey string // 产品定义的公开结果键;零值表示未声明
 
 type FailureError struct {
-    Model  string        // 给模型的文案,不含供应商信息
-    Public PublicFacing  // 可公开的文案
-    Cause  error         // 原始错误,运维看原文
+    Model  string    // 给模型的文案,不含供应商信息
+    Public PublicKey // 公开结果键,由产品在出口渲染
+    Cause  error     // 原始错误,运维看原文
 }
 
-func Fail(cause error, model string, public PublicFacing) error
+func Fail(cause error, model string, public PublicKey) error
 func FailureOf(err error) (*FailureError, bool) // errors.As 语义,取最外层
 ```
 

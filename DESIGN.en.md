@@ -145,8 +145,8 @@ const (
 type ItemError struct {
     Code    string // an open enum the product may extend
     Message string // the FailureError's Model text when one was carried, otherwise the raw error text
-    Public  *PublicFacing `json:",omitempty"` // the public text, from FailureError.Public
-    Detail  string        `json:"-"`          // the raw error text; never serialized
+    Public  PublicKey `json:",omitzero"` // the product's public outcome key, from FailureError.Public
+    Detail  string    `json:"-"`         // the raw error text; never serialized
 }
 ```
 
@@ -186,7 +186,7 @@ type CloseReason struct {
     Code    CloseCode // the specific reason (a closed enumeration)
     Message string    // always the raw error text
     Cause   error
-    Public  *PublicFacing `json:",omitempty"` // the public text, filled from FailureOf(Cause)
+    Public  PublicKey `json:",omitzero"` // the product's public outcome key, filled from FailureOf(Cause)
 }
 
 type CloseCode string
@@ -388,28 +388,33 @@ established, usually with an HTTP 400, so the call site has no `ChatResponse`. P
 map their own official error types onto the latter, and policies above them must not match
 a provider's private wording.
 
-### 5.5 The three texts of one failure (FailureError)
+### 5.5 The three parts of one failure (FailureError)
 
-In a multi-tenant product one failure often needs three texts: the raw error for
+In a multi-tenant product one failure often needs three parts: the raw error for
 operators (with provider names, endpoints, and other internals), a provider-free
 explanation for the model (tool results can become public, and the model echoes
-what it sees), and finished copy that may go public — loom does not care who the
-eventual reader is. loom only carries the mechanism; it knows no product copy and
-does no string sanitizing or keyword matching.
+what it sees), and whatever the product shows its eventual reader. loom only
+carries the mechanism; it knows no product copy and does no string sanitizing or
+keyword matching.
+
+The public part carries a **key**, never copy: a `PublicKey` names an entry in the
+product's own vocabulary (a message-catalog entry, an error code, and so on), and
+loom carries it verbatim without rendering, interpreting, or validating it. No
+persisted turn, item, or event ever holds ready-made public text; the product
+renders the key at its own edge against its current catalog, so changing the copy
+never requires migrating stored history. An empty key means the product declared
+nothing, and readers fall back on ItemError.Code or CloseReason.Code.
 
 ```go
-type PublicFacing struct {
-    Code    string // machine-readable, for the product to route on
-    Message string // the finished, ready-to-render public text
-}
+type PublicKey string // the product's public outcome key; zero means none declared
 
 type FailureError struct {
-    Model  string       // the model-facing text, free of provider internals
-    Public PublicFacing // the text that may go public
-    Cause  error        // the raw error, for operators
+    Model  string    // the model-facing text, free of provider internals
+    Public PublicKey // the public outcome key, rendered by the product at its edge
+    Cause  error     // the raw error, for operators
 }
 
-func Fail(cause error, model string, public PublicFacing) error
+func Fail(cause error, model string, public PublicKey) error
 func FailureOf(err error) (*FailureError, bool) // errors.As semantics, outermost wins
 ```
 

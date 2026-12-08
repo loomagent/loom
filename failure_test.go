@@ -17,7 +17,7 @@ func newVendorFailureTool() Tool {
 			return "", Fail(
 				errVendorQuota,
 				"the search tool is temporarily unavailable",
-				PublicFacing{Code: "search_down", Message: "搜索服务暂时不可用，请稍后再试"},
+				PublicKey("SEARCH_DOWN"),
 			)
 		},
 	)
@@ -32,8 +32,8 @@ var errVendorQuota = errors.New("vendor X upstream: 500 quota exceeded")
 func TestFailureOf_FindsOutermostFailureError(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("vendor X upstream: 500")
-	inner := Fail(cause, "inner text", PublicFacing{Code: "inner", Message: "内层"})
-	outer := Fail(inner, "outer text", PublicFacing{Code: "outer", Message: "外层"})
+	inner := Fail(cause, "inner text", PublicKey("INNER"))
+	outer := Fail(inner, "outer text", PublicKey("OUTER"))
 
 	wrapped := fmt.Errorf("step: %w", fmt.Errorf("tools: %w", outer))
 
@@ -46,7 +46,7 @@ func TestFailureOf_FindsOutermostFailureError(t *testing.T) {
 	if fe != outer {
 		t.Fatalf("FailureOf returned %p, want the outer FailureError %p", fe, outer)
 	}
-	if fe.Model != "outer text" || fe.Public.Code != "outer" {
+	if fe.Model != "outer text" || fe.Public != "OUTER" {
 		t.Fatalf("outermost fields: %+v", fe)
 	}
 	if !errors.Is(wrapped, cause) || !errors.Is(wrapped, inner) {
@@ -67,23 +67,23 @@ func TestFailureOf_FindsOutermostFailureError(t *testing.T) {
 func TestFailureError_ErrorText(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("vendor X upstream: 500")
-	if got := Fail(cause, "model text", PublicFacing{Code: "c", Message: "m"}).Error(); got != "vendor X upstream: 500" {
+	if got := Fail(cause, "model text", PublicKey("C")).Error(); got != "vendor X upstream: 500" {
 		t.Errorf("Error with cause = %q, want the cause text", got)
 	}
-	if got := Fail(nil, "model text", PublicFacing{Code: "c", Message: "m"}).Error(); got != "model text" {
+	if got := Fail(nil, "model text", PublicKey("C")).Error(); got != "model text" {
 		t.Errorf("Error without cause = %q, want the model text", got)
 	}
 }
 
 func TestFailureItemError_EmptyTextsKeepRawError(t *testing.T) {
 	t.Parallel()
-	err := Fail(errors.New("raw detail"), "", PublicFacing{})
+	err := Fail(errors.New("raw detail"), "", "")
 	itemErr := failureItemError("tool_failed", err)
 	if itemErr.Message != "raw detail" || itemErr.Detail != "raw detail" {
 		t.Errorf("message/detail: %+v", itemErr)
 	}
-	if itemErr.Public != nil {
-		t.Errorf("zero PublicFacing must not become a pointer field: %+v", itemErr.Public)
+	if itemErr.Public != "" {
+		t.Errorf("empty key must stay empty: %q", itemErr.Public)
 	}
 }
 
@@ -121,7 +121,7 @@ func TestExecuteToolCalls_FailureErrorTexts(t *testing.T) {
 	if itemErr.Detail != "vendor X upstream: 500 quota exceeded" {
 		t.Errorf("detail = %q, want the raw cause text", itemErr.Detail)
 	}
-	if itemErr.Public == nil || itemErr.Public.Code != "search_down" || itemErr.Public.Message != "搜索服务暂时不可用，请稍后再试" {
+	if itemErr.Public != "SEARCH_DOWN" {
 		t.Errorf("public: %+v", itemErr.Public)
 	}
 }
@@ -145,8 +145,8 @@ func TestExecuteToolCalls_PlainErrorUnchanged(t *testing.T) {
 	if itemErr.Code != "tool_failed" || itemErr.Message != "boom" || itemErr.Detail != "boom" {
 		t.Errorf("item error: %+v", itemErr)
 	}
-	if itemErr.Public != nil {
-		t.Errorf("plain error must not grow a public block: %+v", itemErr.Public)
+	if itemErr.Public != "" {
+		t.Errorf("plain error must not grow a public key: %q", itemErr.Public)
 	}
 }
 
@@ -186,8 +186,8 @@ func TestExecuteToolCalls_InvalidArgumentsCode(t *testing.T) {
 	if itemErr.Detail != itemErr.Message {
 		t.Errorf("detail = %q, want the same raw text as message", itemErr.Detail)
 	}
-	if itemErr.Public != nil {
-		t.Errorf("argument rejection must not grow a public block: %+v", itemErr.Public)
+	if itemErr.Public != "" {
+		t.Errorf("argument rejection must not grow a public key: %q", itemErr.Public)
 	}
 	// An unwrapped argument error keeps its verbatim guidance both in the stored
 	// ItemError and in what the model is fed.
@@ -218,7 +218,7 @@ func TestExecuteToolCalls_WrappedArgumentErrorKeepsModelText(t *testing.T) {
 	_ = reg.Register(NewArgsTool(MustArgsContract("echo"), "echo back",
 		func(context.Context, Args) (string, error) {
 			return "", Fail(argErr, "fix the arguments and call again",
-				PublicFacing{Code: "bad_arguments", Message: "参数有误，请调整后重试"})
+				PublicKey("BAD_ARGUMENTS"))
 		},
 	))
 
@@ -248,7 +248,7 @@ func TestExecuteToolCalls_WrappedArgumentErrorKeepsModelText(t *testing.T) {
 	if itemErr.Detail != argErr.Error() {
 		t.Errorf("detail = %q, want the raw argument error text", itemErr.Detail)
 	}
-	if itemErr.Public == nil || itemErr.Public.Code != "bad_arguments" {
+	if itemErr.Public != "BAD_ARGUMENTS" {
 		t.Errorf("public: %+v", itemErr.Public)
 	}
 	msgs := AppendAssistantTurn(nil, &ChatResponse{}, results)
@@ -273,8 +273,8 @@ func TestModelTextMatchesFedBackToolMessage(t *testing.T) {
 	t.Parallel()
 	cases := map[string]error{
 		"plain error":              errors.New("boom"),
-		"failure error":            Fail(errVendorQuota, "the search tool is temporarily unavailable", PublicFacing{Code: "search_down"}),
-		"failure with empty model": Fail(errVendorQuota, "", PublicFacing{Code: "search_down"}),
+		"failure error":            Fail(errVendorQuota, "the search tool is temporarily unavailable", PublicKey("SEARCH_DOWN")),
+		"failure with empty model": Fail(errVendorQuota, "", PublicKey("SEARCH_DOWN")),
 		"argument error": &ToolArgumentError{
 			Tool:   "echo",
 			Issues: []ToolArgumentIssue{{Field: "value", Rule: "required", Message: "value is required"}},
@@ -300,7 +300,7 @@ func TestAppendAssistantTurn_FailureErrorModelText(t *testing.T) {
 	cause := errors.New("vendor X upstream: 500 quota exceeded")
 	results := []ToolExecResult{{
 		Call: ToolCall{ID: "c1", Name: "search"},
-		Err:  Fail(cause, "the search tool is temporarily unavailable", PublicFacing{Code: "search_down", Message: "搜索暂时不可用"}),
+		Err:  Fail(cause, "the search tool is temporarily unavailable", PublicKey("SEARCH_DOWN")),
 	}}
 	msgs := AppendAssistantTurn(nil, &ChatResponse{}, results)
 	if len(msgs) != 2 || msgs[1].Role != RoleTool || msgs[1].ToolCallID != "c1" {
@@ -328,7 +328,7 @@ func TestAppendAssistantTurn_PlainErrorUnchanged(t *testing.T) {
 func TestRun_HandlerFailureErrorFillsCloseReasonPublic(t *testing.T) {
 	cause := errors.New("worker panic: nil deref at vendor.go:42")
 	handlerErr := Fail(fmt.Errorf("plan phase: %w", cause), "the task could not be finished",
-		PublicFacing{Code: "task_failed", Message: "任务暂时无法完成，请稍后重试"})
+		PublicKey("TASK_FAILED"))
 
 	turn, err := Run(context.Background(), func(context.Context, TurnWriter, []Turn, UserMessage) error {
 		return handlerErr
@@ -345,7 +345,7 @@ func TestRun_HandlerFailureErrorFillsCloseReasonPublic(t *testing.T) {
 	if cr.Message != handlerErr.Error() || !strings.Contains(cr.Message, "worker panic") {
 		t.Errorf("message = %q, want the raw error text", cr.Message)
 	}
-	if cr.Public == nil || cr.Public.Code != "task_failed" || cr.Public.Message != "任务暂时无法完成，请稍后重试" {
+	if cr.Public != "TASK_FAILED" {
 		t.Errorf("public: %+v", cr.Public)
 	}
 	if !errors.Is(cr.Cause, cause) || !errors.Is(err, cause) {
@@ -358,7 +358,7 @@ func TestRun_PlainHandlerErrorHasNoPublic(t *testing.T) {
 		return errors.New("boom")
 	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
 
-	if cr := turn.CloseReason; cr == nil || cr.Message != "boom" || cr.Public != nil {
+	if cr := turn.CloseReason; cr == nil || cr.Message != "boom" || cr.Public != "" {
 		t.Errorf("close reason: %+v", cr)
 	}
 }
@@ -367,7 +367,7 @@ func TestRun_PlainHandlerErrorHasNoPublic(t *testing.T) {
 
 func TestStep_FailureErrorTexts(t *testing.T) {
 	cause := errors.New("vendor X upstream: refused")
-	stepErr := Fail(cause, "the lookup step failed", PublicFacing{Code: "lookup_failed", Message: "查询失败"})
+	stepErr := Fail(cause, "the lookup step failed", PublicKey("LOOKUP_FAILED"))
 
 	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
 		_ = w.Step(ctx, "lookup", func(context.Context, Step) error { return stepErr })
@@ -387,14 +387,14 @@ func TestStep_FailureErrorTexts(t *testing.T) {
 	if step.Error.Detail != "vendor X upstream: refused" {
 		t.Errorf("detail = %q, want the raw cause text", step.Error.Detail)
 	}
-	if step.Error.Public == nil || step.Error.Public.Code != "lookup_failed" {
+	if step.Error.Public != "LOOKUP_FAILED" {
 		t.Errorf("public: %+v", step.Error.Public)
 	}
 }
 
 func TestStreamReasoning_FailureErrorTexts(t *testing.T) {
 	cause := errors.New("vendor X stream: connection reset")
-	streamErr := Fail(cause, "the response stream was interrupted", PublicFacing{Code: "stream_down", Message: "回复中断"})
+	streamErr := Fail(cause, "the response stream was interrupted", PublicKey("STREAM_DOWN"))
 
 	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
 		_ = w.StreamReasoning(ctx, "think", func(ReasoningStream) error { return streamErr })
@@ -414,7 +414,7 @@ func TestStreamReasoning_FailureErrorTexts(t *testing.T) {
 	if reasoning.Error.Detail != "vendor X stream: connection reset" {
 		t.Errorf("detail = %q, want the raw cause text", reasoning.Error.Detail)
 	}
-	if reasoning.Error.Public == nil || reasoning.Error.Public.Code != "stream_down" {
+	if reasoning.Error.Public != "STREAM_DOWN" {
 		t.Errorf("public: %+v", reasoning.Error.Public)
 	}
 }
@@ -427,7 +427,7 @@ func TestItemError_JSONExcludesDetail(t *testing.T) {
 		Code:    "tool_failed",
 		Message: "the search tool is temporarily unavailable",
 		Detail:  "vendor X upstream: 500 quota exceeded",
-		Public:  &PublicFacing{Code: "search_down", Message: "搜索服务暂时不可用"},
+		Public:  "SEARCH_DOWN",
 	}
 
 	for name, marshal := range map[string]func(any) ([]byte, error){
@@ -455,14 +455,13 @@ func TestItemError_JSONExcludesDetail(t *testing.T) {
 					t.Errorf("payload %s lost key %q", data, key)
 				}
 			}
-			public, _ := fields["Public"].(map[string]any)
-			if public == nil || public["Code"] != "search_down" {
-				t.Errorf("payload %s lost the public block", data)
+			if fields["Public"] != "SEARCH_DOWN" {
+				t.Errorf("payload %s lost the public key", data)
 			}
 		})
 	}
 
-	// A nil Public omits the field entirely rather than serializing null.
+	// An empty Public omits the field entirely rather than serializing null.
 	plain, err := stdjson.Marshal(&ItemError{Code: "tool_failed", Message: "boom", Detail: "boom"})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
