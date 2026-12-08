@@ -40,11 +40,11 @@ type CloseReason struct {
 	Code    CloseCode // the specific reason
 	Message string    // a human-readable explanation
 	Cause   error     // the original error, set for failures and possibly nil
-	// Public is the text that can go public, carried through a FailureError
-	// in Cause's chain; nil when the product supplied none. Message stays
-	// the raw error text either way. loom does not care who the eventual
-	// reader is.
-	Public *PublicFacing `json:",omitempty"`
+	// Public is the product's key for what the eventual reader sees, carried
+	// through a FailureError in Cause's chain; empty when the product supplied
+	// none. Message stays the raw error text either way, and Public is a key,
+	// never display text: the product renders it at its own edge.
+	Public PublicKey `json:",omitzero"`
 }
 
 type CloseCode string
