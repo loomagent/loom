@@ -6,9 +6,12 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // StreamLLMToStep bridges a streaming LLM response to Writer output:
@@ -65,18 +68,47 @@ func StreamLLMToStep(
 		captureContent = sa.underlyingScope().state.captureContent
 	}
 	llmCtx, llmSpan := startLLMSpan(ctx, model, req, purpose, captureContent)
-	llmStarted := time.Now()
+	// Every way out of the call ends the span exactly once: a return goes through the
+	// finalizeLLMSpan below, and a panic is recorded as the span's error before it
+	// continues to the caller.
+	finalized := false
+	defer func() {
+		if finalized {
+			return
+		}
+		recovered := recover()
+		finalizeLLMSpan(llmSpan, nil, captureContent, fmt.Errorf("loom: StreamLLMToStep panicked: %v", recovered))
+		panic(recovered)
+	}()
+	resp, err := streamStep(llmCtx, w, purpose, model, req, info, llmSpan)
+	finalized = true
+	// OTel: fill the response attributes (usage, model, finish_reason, completion) and
+	// end the span, or record the error.
+	finalizeLLMSpan(llmSpan, resp, captureContent, err)
+	return resp, err
+}
 
-	stream, err := ObserveStream(llmCtx, info, func(callCtx context.Context) (Stream, error) { return model.Stream(callCtx, req) }, WithObservedRequest(req))
+// streamStep runs one streamed call under the LLM span its caller started and ends, and
+// returns the response or the first error. ctx already carries that span, so the
+// reasoning and tool-call writes nest under it.
+func streamStep(
+	ctx context.Context,
+	w Writer,
+	purpose string,
+	model ChatModel,
+	req ChatRequest,
+	info ModelInfo,
+	llmSpan trace.Span,
+) (*ChatResponse, error) {
+	llmStarted := time.Now()
+	stream, err := ObserveStream(ctx, info, func(callCtx context.Context) (Stream, error) { return model.Stream(callCtx, req) }, WithObservedRequest(req))
 	stream = traceStream(stream, llmSpan, llmStarted)
 	if err != nil {
-		finalizeLLMSpan(llmSpan, nil, captureContent, err)
 		return nil, err
 	}
 	defer func() {
 		_ = stream.Close()
 	}()
-	ctx = llmCtx // later reasoning and tool-call writes use this ctx and nest under the LLM span
 
 	acc := &stepAccumulator{
 		content:           strings.Builder{},
@@ -100,7 +132,6 @@ func StreamLLMToStep(
 	if reasoningSeen {
 		rsErr := w.StreamReasoning(ctx, "", func(rs ReasoningStream) error { return acc.streamReasoning(ctx, rs, stream) })
 		if rsErr != nil {
-			finalizeLLMSpan(llmSpan, nil, captureContent, rsErr)
 			return nil, rsErr
 		}
 	}
@@ -118,10 +149,6 @@ func StreamLLMToStep(
 			scope.state.emitLLMCalled(ctx, scope, acc.modelID, purpose, *acc.usage, info, acc.modelID)
 		}
 	}
-
-	// Stage 5: OTel. Fill the response attributes (usage, model, finish_reason,
-	// completion) and end the span.
-	finalizeLLMSpan(llmSpan, resp, captureContent, nil)
 	return resp, nil
 }
 
