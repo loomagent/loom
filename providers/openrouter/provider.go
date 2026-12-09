@@ -94,7 +94,7 @@ func New(cfg Config) (*Model, error) {
 	// Capabilities come from the caller or modelfactory; no model default is hardcoded
 	// here. Building the model without them leaves every capability undeclared, so each
 	// check passes requests through.
-	capabilities := loom.ModelCapabilities{}
+	capabilities := loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
 	if cfg.Capabilities != nil {
 		capabilities = cfg.Capabilities.Clone()
 	}
@@ -146,10 +146,10 @@ func (m *Model) chatRaw(ctx context.Context, orReq openai.ChatCompletionNewParam
 	if err != nil {
 		return nil, fmt.Errorf("loom/openrouter: chat: %w", normalizeError(err))
 	}
-	if err := completionError(out); err != nil {
-		return nil, fmt.Errorf("loom/openrouter: chat: %w", err)
+	if completionErrorErr := completionError(out); completionErrorErr != nil {
+		return nil, fmt.Errorf("loom/openrouter: chat: %w", completionErrorErr)
 	}
-	response, err := wire.Response(out)
+	response, err := wire().Response(out)
 	if err != nil {
 		return nil, fmt.Errorf("loom/openrouter: chat: %w", err)
 	}
@@ -166,38 +166,39 @@ func (m *Model) Stream(ctx context.Context, req loom.ChatRequest) (loom.Stream, 
 	}
 	orReq.StreamOptions.IncludeUsage = param.NewOpt(true)
 	return loom.StreamWithRetry(ctx, classifier{}, m.retryCfg, func(streamCtx context.Context) (loom.Stream, error) {
-		return wire.Stream(m.client.Chat.Completions.NewStreaming(streamCtx, orReq)), nil
+		return wire().Stream(m.client.Chat.Completions.NewStreaming(streamCtx, orReq)), nil
 	})
 }
 
 // wire is what this provider does differently when a response is read back. OpenRouter
 // accepts either reasoning field, because an upstream provider may pass the structured one
 // through in its place.
-var wire = openaicompat.Provider{
-	FinishReason:          translateFinishReason,
-	CheckFinish:           checkFinish,
-	Reasoning:             openaicompat.ReasoningContentOrReasoning,
-	ReasoningField:        openaicompat.ReasoningField,
-	ReasoningDetailsField: openaicompat.ReasoningDetailsField,
-	NormalizeError:        normalizeError,
+func wire() openaicompat.Provider {
+	return openaicompat.Provider{
+		FinishReason:          translateFinishReason,
+		CheckFinish:           checkFinish,
+		Reasoning:             openaicompat.ReasoningContentOrReasoning,
+		ReasoningField:        openaicompat.ReasoningField,
+		ReasoningDetailsField: openaicompat.ReasoningDetailsField,
+		NormalizeError:        normalizeError,
+	}
 }
 
 // buildRequest translates a loom.ChatRequest into the go-openai request structure.
 func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewParams, err error) {
 	defer func() { err = loom.LocalRequestError(err) }()
-	if err := loom.ValidateChatRequest(req); err != nil {
-		return openai.ChatCompletionNewParams{}, err
+	if validateChatRequestErr := loom.ValidateChatRequest(req); validateChatRequestErr != nil {
+		return openai.ChatCompletionNewParams{}, validateChatRequestErr
 	}
 	// An assistant turn's reasoning goes back in OpenRouter's own field, the same one its
 	// responses use, so a reasoning model can continue the chain it started.
-	messages, err := wire.Messages(req.Messages)
+	messages, err := wire().Messages(req.Messages)
 	if err != nil {
 		return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/openrouter: translate messages: %w", err)
 	}
-	out := openai.ChatCompletionNewParams{
-		Model:    m.name,
-		Messages: messages,
-	}
+	var out openai.ChatCompletionNewParams
+	out.Model = m.name
+	out.Messages = messages
 	if req.Temperature != nil {
 		out.Temperature = param.NewOpt(*req.Temperature)
 	}
@@ -213,8 +214,8 @@ func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewPa
 		out.Stop.OfStringArray = req.Stop
 	}
 
-	if err := loom.CheckRequestAgainstCapabilities(m.capabilities, req); err != nil {
-		return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/openrouter: %w", err)
+	if checkRequestAgainstCapabilitiesErr := loom.CheckRequestAgainstCapabilities(m.capabilities, req); checkRequestAgainstCapabilitiesErr != nil {
+		return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/openrouter: %w", checkRequestAgainstCapabilitiesErr)
 	}
 	resolved, err := loom.ResolveModelReasoning("openrouter", m.name, m.capabilities, req.Reasoning)
 	if err != nil {
@@ -240,9 +241,10 @@ func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewPa
 					// is always what the caller wants; see the loom.StructuredOutput comment
 					Strict: param.NewOpt(true),
 				},
+				Type: "",
 			}
 		case loom.StructuredOutputJSONObject:
-			out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{}
+			out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{Type: ""}
 		case loom.StructuredOutputUnsupported:
 			// send nothing
 		case loom.StructuredOutputNone:
@@ -255,9 +257,9 @@ func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewPa
 	} else {
 		switch req.ResponseFormat {
 		case loom.ResponseFormatJSONObject:
-			out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{}
+			out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{Type: ""}
 		case loom.ResponseFormatText:
-			out.ResponseFormat.OfText = &shared.ResponseFormatTextParam{}
+			out.ResponseFormat.OfText = &shared.ResponseFormatTextParam{Type: ""}
 		case loom.ResponseFormatDefault:
 			// send nothing
 		default:
@@ -281,7 +283,7 @@ func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewPa
 func translateReasoning(resolved loom.ResolvedReasoning) (map[string]any, error) {
 	switch resolved.Send {
 	case loom.ReasoningSendOmit:
-		return nil, nil
+		return nil, nil //nolint:nilnil // a nil object is the omit case: nothing is sent
 	case loom.ReasoningSendDisabled:
 		return map[string]any{"enabled": false}, nil
 	case loom.ReasoningSendEnabled:

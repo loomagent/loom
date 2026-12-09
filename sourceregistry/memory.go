@@ -23,8 +23,9 @@ type memoryCollection struct {
 func NewMemoryStore() *MemoryStore { return &MemoryStore{} }
 
 func (s *MemoryStore) collection(namespace string) *memoryCollection {
-	value, _ := s.collections.LoadOrStore(namespace, &memoryCollection{nextSeq: 1, byURL: map[string]Source{}})
-	return value.(*memoryCollection)
+	value, _ := s.collections.LoadOrStore(namespace, &memoryCollection{nextSeq: 1, byURL: map[string]Source{}, mu: sync.Mutex{}})
+	collection, _ := value.(*memoryCollection)
+	return collection
 }
 
 // EnsureBatch implements Store.

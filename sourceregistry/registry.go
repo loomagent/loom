@@ -94,6 +94,28 @@ func (r *Registry) EnsureBatch(ctx context.Context, inputs []Input) ([]Ref, erro
 		return []Ref{}, nil
 	}
 
+	keys, unique, err := r.candidates(inputs)
+	if err != nil {
+		return nil, err
+	}
+	if len(unique) == 0 {
+		return make([]Ref, len(inputs)), nil
+	}
+
+	stored, err := r.ensureWithRetries(ctx, unique)
+	if err != nil {
+		return nil, err
+	}
+	if validateStoredErr := validateStored(unique, stored); validateStoredErr != nil {
+		return nil, validateStoredErr
+	}
+	return refsForKeys(keys, unique, stored), nil
+}
+
+// candidates normalizes inputs and merges duplicates. keys holds each input's
+// canonical key, empty for a blank URL; unique holds one candidate per key in
+// first-seen order.
+func (r *Registry) candidates(inputs []Input) ([]string, []Candidate, error) {
 	keys := make([]string, len(inputs))
 	unique := make([]Candidate, 0, len(inputs))
 	indexByKey := make(map[string]int, len(inputs))
@@ -104,11 +126,11 @@ func (r *Registry) EnsureBatch(ctx context.Context, inputs []Input) ([]Ref, erro
 		}
 		key, err := r.normalize(rawURL)
 		if err != nil {
-			return nil, fmt.Errorf("sourceregistry: input %d: %w", i, err)
+			return nil, nil, fmt.Errorf("sourceregistry: input %d: %w", i, err)
 		}
 		key = strings.TrimSpace(key)
 		if key == "" {
-			return nil, fmt.Errorf("sourceregistry: input %d: %w: normalizer returned an empty key", i, ErrInvalidURL)
+			return nil, nil, fmt.Errorf("sourceregistry: input %d: %w: normalizer returned an empty key", i, ErrInvalidURL)
 		}
 		keys[i] = key
 		if strings.TrimSpace(raw.OriginalURL) == "" {
@@ -122,10 +144,12 @@ func (r *Registry) EnsureBatch(ctx context.Context, inputs []Input) ([]Ref, erro
 		indexByKey[key] = len(unique)
 		unique = append(unique, Candidate{Key: key, Input: clean})
 	}
-	if len(unique) == 0 {
-		return make([]Ref, len(inputs)), nil
-	}
+	return keys, unique, nil
+}
 
+// ensureWithRetries stores the candidates, retrying a conflicting batch up to
+// the configured number of times.
+func (r *Registry) ensureWithRetries(ctx context.Context, unique []Candidate) ([]StoredRef, error) {
 	var stored []StoredRef
 	var err error
 	for attempt := 0; attempt <= r.conflictRetries; attempt++ {
@@ -136,14 +160,16 @@ func (r *Registry) EnsureBatch(ctx context.Context, inputs []Input) ([]Ref, erro
 		if !errors.Is(err, ErrConflict) || attempt == r.conflictRetries {
 			return nil, fmt.Errorf("sourceregistry: ensure batch: %w", err)
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if errErr := ctx.Err(); errErr != nil {
+			return nil, errErr
 		}
 	}
-	if err := validateStored(unique, stored); err != nil {
-		return nil, err
-	}
+	return stored, nil
+}
 
+// refsForKeys maps each input key to its stored ref. Only the first input of a
+// newly created key reports Created.
+func refsForKeys(keys []string, unique []Candidate, stored []StoredRef) []Ref {
 	byKey := make(map[string]Ref, len(stored))
 	for i, result := range stored {
 		byKey[unique[i].Key] = Ref{
@@ -151,21 +177,23 @@ func (r *Registry) EnsureBatch(ctx context.Context, inputs []Input) ([]Ref, erro
 			Created: result.Created,
 		}
 	}
-	refs := make([]Ref, len(inputs))
+	refs := make([]Ref, len(keys))
 	createdSeen := make(map[string]struct{}, len(stored))
 	for i, key := range keys {
-		if key != "" {
-			refs[i] = byKey[key]
-			if refs[i].Created {
-				if _, seen := createdSeen[key]; seen {
-					refs[i].Created = false
-				} else {
-					createdSeen[key] = struct{}{}
-				}
-			}
+		if key == "" {
+			continue
+		}
+		refs[i] = byKey[key]
+		if !refs[i].Created {
+			continue
+		}
+		if _, seen := createdSeen[key]; seen {
+			refs[i].Created = false
+		} else {
+			createdSeen[key] = struct{}{}
 		}
 	}
-	return refs, nil
+	return refs
 }
 
 // SourceID formats a numeric sequence as its stable citation identifier.

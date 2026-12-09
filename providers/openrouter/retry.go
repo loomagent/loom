@@ -3,6 +3,7 @@ package openrouter
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	"github.com/openai/openai-go/v4"
 
@@ -10,7 +11,7 @@ import (
 )
 
 // classifier turns the errors go-openai exposes into a loom.ErrorClass. An error wrapped
-// by a caller higher up is unwrapped to an *openai.Error through errors.As.
+// by a caller higher up is unwrapped to an *openai.Error through [errors.As].
 type classifier struct{}
 
 // Compile-time check, so a new ErrorClassifier field in the framework fails the build.
@@ -34,9 +35,9 @@ func (classifier) ClassifyError(err error) loom.ErrorClass {
 	}
 	if status, ok := httpStatusOf(err); ok {
 		switch status {
-		case 429:
+		case http.StatusTooManyRequests:
 			return loom.ErrorClassRateLimit
-		case 400, 401, 402, 403, 404:
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound:
 			return loom.ErrorClassPermanent
 		}
 		if status >= 500 {
@@ -62,5 +63,5 @@ func httpStatusOf(err error) (int, bool) {
 
 func (classifier) IsServiceUnavailable(err error) bool {
 	status, ok := httpStatusOf(err)
-	return ok && status == 503
+	return ok && status == http.StatusServiceUnavailable
 }

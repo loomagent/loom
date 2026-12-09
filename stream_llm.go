@@ -78,114 +78,27 @@ func StreamLLMToStep(
 	}()
 	ctx = llmCtx // later reasoning and tool-call writes use this ctx and nest under the LLM span
 
-	var (
-		contentBuf        strings.Builder
-		bufferedReasoning strings.Builder
-		totalReasoning    strings.Builder  // the whole reasoning, for the protocol handoff in resp.ReasoningContent
-		reasoningDetails  []jsontext.Value // the provider's structured blocks, in arrival order
-		toolCallsAcc      = map[int]*ToolCall{}
-		toolCallsOrder    []int
-		usage             *Usage
-		finishReason      FinishReason
-		modelID           string
-	)
-
-	// consume handles one chunk. With rs non-nil, reasoning is emitted live; otherwise
-	// it accumulates in the buffer. totalReasoning always accumulates, for the protocol
-	// handoff, independently of the rs and buffer branches.
-	consume := func(chunk *Chunk, rs ReasoningStream) error {
-		// The provider builds its structured sequence by concatenating the frames in order, so
-		// the elements are spliced as they arrive and never re-encoded: the endpoint asks for
-		// the blocks back unchanged and in that order. A frame may carry blocks without any
-		// reasoning text, which is why this is not inside the branch below.
-		if len(chunk.ReasoningDetails) > 0 {
-			var elements []jsontext.Value
-			if err := jsonv2.Unmarshal(chunk.ReasoningDetails, &elements); err == nil {
-				reasoningDetails = append(reasoningDetails, elements...)
-			}
-		}
-		if chunk.ReasoningContentDelta != "" {
-			totalReasoning.WriteString(chunk.ReasoningContentDelta)
-			if rs != nil {
-				if err := rs.AppendText(ctx, chunk.ReasoningContentDelta); err != nil {
-					return err
-				}
-			} else {
-				bufferedReasoning.WriteString(chunk.ReasoningContentDelta)
-			}
-		}
-		if chunk.ContentDelta != "" {
-			contentBuf.WriteString(chunk.ContentDelta)
-		}
-		for _, d := range chunk.ToolCallDeltas {
-			cur, ok := toolCallsAcc[d.Index]
-			if !ok {
-				cur = &ToolCall{ID: d.ID, Name: d.Name}
-				toolCallsAcc[d.Index] = cur
-				toolCallsOrder = append(toolCallsOrder, d.Index)
-			}
-			cur.Arguments += d.Arguments
-		}
-		if chunk.FinishReason != "" {
-			finishReason = chunk.FinishReason
-		}
-		if chunk.Usage != nil {
-			usage = chunk.Usage
-		}
-		if chunk.Model != "" {
-			modelID = chunk.Model
-		}
-		return nil
+	acc := &stepAccumulator{
+		content:           strings.Builder{},
+		bufferedReasoning: strings.Builder{},
+		totalReasoning:    strings.Builder{},
+		reasoningDetails:  nil,
+		toolCalls:         map[int]*ToolCall{},
+		toolCallsOrder:    nil,
+		usage:             nil,
+		finishReason:      "",
+		modelID:           "",
 	}
 
 	// Stage 1: consume the stream until the first reasoning chunk or EOF.
-	reasoningSeen := false
-	for !reasoningSeen {
-		chunk, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			break // no reasoning at all
-		}
-		if err != nil {
-			return nil, err
-		}
-		if chunk == nil {
-			continue
-		}
-		if err := consume(chunk, nil); err != nil {
-			return nil, err
-		}
-		if chunk.ReasoningContentDelta != "" {
-			reasoningSeen = true
-		}
+	reasoningSeen, err := acc.consumeUntilReasoning(ctx, stream)
+	if err != nil {
+		return nil, err
 	}
 
 	// Stage 2: open StreamReasoning only when there is reasoning.
 	if reasoningSeen {
-		rsErr := w.StreamReasoning(ctx, "", func(rs ReasoningStream) error {
-			// Flush what stage 1 accumulated, from the first reasoning chunk to here
-			if buf := bufferedReasoning.String(); buf != "" {
-				if err := rs.AppendText(ctx, buf); err != nil {
-					return err
-				}
-				bufferedReasoning.Reset()
-			}
-			// Keep consuming the rest of the stream
-			for {
-				chunk, err := stream.Recv()
-				if errors.Is(err, io.EOF) {
-					return nil
-				}
-				if err != nil {
-					return err
-				}
-				if chunk == nil {
-					continue
-				}
-				if err := consume(chunk, rs); err != nil {
-					return err
-				}
-			}
-		})
+		rsErr := w.StreamReasoning(ctx, "", func(rs ReasoningStream) error { return acc.streamReasoning(ctx, rs, stream) })
 		if rsErr != nil {
 			finalizeLLMSpan(llmSpan, nil, captureContent, rsErr)
 			return nil, rsErr
@@ -193,13 +106,148 @@ func StreamLLMToStep(
 	}
 
 	// Stage 3: collect the accumulated tool calls and build the ChatResponse.
-	// Note that no tool_call item is written here. ExecuteToolCalls and runOneTool write
-	// it just before invoking, which keeps tool_call and tool_result paired and avoids
-	// a dangling item when product code decides to skip a call. When the model supplied
-	// no ID, one is assigned from the turn's internal counter.
+	resp := acc.response(w)
+
+	// Stage 4: emit LLMCalled, so a sink can accumulate usage at the step and turn
+	// level. Without a usage frame it is not emitted, which avoids polluting the
+	// accumulated fields and an empty UPDATE. The turn root and any step use the same
+	// logic: the scope accumulates along the index chain.
+	if acc.usage != nil && nonZeroUsage(*acc.usage) {
+		if sa, ok := w.(scopeAccessor); ok {
+			scope := sa.underlyingScope()
+			scope.state.emitLLMCalled(ctx, scope, acc.modelID, purpose, *acc.usage, info, acc.modelID)
+		}
+	}
+
+	// Stage 5: OTel. Fill the response attributes (usage, model, finish_reason,
+	// completion) and end the span.
+	finalizeLLMSpan(llmSpan, resp, captureContent, nil)
+	return resp, nil
+}
+
+// stepAccumulator collects one streamed step response.
+type stepAccumulator struct {
+	content           strings.Builder
+	bufferedReasoning strings.Builder
+	totalReasoning    strings.Builder  // the whole reasoning, for the protocol handoff in resp.ReasoningContent
+	reasoningDetails  []jsontext.Value // the provider's structured blocks, in arrival order
+	toolCalls         map[int]*ToolCall
+	toolCallsOrder    []int
+	usage             *Usage
+	finishReason      FinishReason
+	modelID           string
+}
+
+// consume handles one chunk. With rs non-nil, reasoning is emitted live; otherwise
+// it accumulates in the buffer. totalReasoning always accumulates, for the protocol
+// handoff, independently of the rs and buffer branches.
+func (a *stepAccumulator) consume(ctx context.Context, chunk *Chunk, rs ReasoningStream) error {
+	// The provider builds its structured sequence by concatenating the frames in order, so
+	// the elements are spliced as they arrive and never re-encoded: the endpoint asks for
+	// the blocks back unchanged and in that order. A frame may carry blocks without any
+	// reasoning text, which is why this is not inside the branch below.
+	if len(chunk.ReasoningDetails) > 0 {
+		var elements []jsontext.Value
+		if unmarshalErr := jsonv2.Unmarshal(chunk.ReasoningDetails, &elements); unmarshalErr == nil {
+			a.reasoningDetails = append(a.reasoningDetails, elements...)
+		}
+	}
+	if chunk.ReasoningContentDelta != "" {
+		a.totalReasoning.WriteString(chunk.ReasoningContentDelta)
+		if rs == nil {
+			a.bufferedReasoning.WriteString(chunk.ReasoningContentDelta)
+		} else if appendTextErr := rs.AppendText(ctx, chunk.ReasoningContentDelta); appendTextErr != nil {
+			return appendTextErr
+		}
+	}
+	if chunk.ContentDelta != "" {
+		a.content.WriteString(chunk.ContentDelta)
+	}
+	a.addToolCallDeltas(chunk.ToolCallDeltas)
+	if chunk.FinishReason != "" {
+		a.finishReason = chunk.FinishReason
+	}
+	if chunk.Usage != nil {
+		a.usage = chunk.Usage
+	}
+	if chunk.Model != "" {
+		a.modelID = chunk.Model
+	}
+	return nil
+}
+
+func (a *stepAccumulator) addToolCallDeltas(deltas []ToolCallDelta) {
+	for _, d := range deltas {
+		cur, ok := a.toolCalls[d.Index]
+		if !ok {
+			cur = &ToolCall{ID: d.ID, Name: d.Name, Arguments: ""}
+			a.toolCalls[d.Index] = cur
+			a.toolCallsOrder = append(a.toolCallsOrder, d.Index)
+		}
+		cur.Arguments += d.Arguments
+	}
+}
+
+// consumeUntilReasoning buffers frames until the first reasoning frame or EOF,
+// and reports whether reasoning was seen.
+func (a *stepAccumulator) consumeUntilReasoning(ctx context.Context, stream Stream) (bool, error) {
+	for {
+		chunk, recvErr := stream.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			return false, nil // no reasoning at all
+		}
+		if recvErr != nil {
+			return false, recvErr
+		}
+		if chunk == nil {
+			continue
+		}
+		if consumeErr := a.consume(ctx, chunk, nil); consumeErr != nil {
+			return false, consumeErr
+		}
+		if chunk.ReasoningContentDelta != "" {
+			return true, nil
+		}
+	}
+}
+
+// streamReasoning flushes the buffered reasoning to rs and consumes the rest of
+// the stream with reasoning emitted live.
+func (a *stepAccumulator) streamReasoning(ctx context.Context, rs ReasoningStream, stream Stream) error {
+	// Flush what stage 1 accumulated, from the first reasoning chunk to here
+	if buf := a.bufferedReasoning.String(); buf != "" {
+		if appendTextErr := rs.AppendText(ctx, buf); appendTextErr != nil {
+			return appendTextErr
+		}
+		a.bufferedReasoning.Reset()
+	}
+	// Keep consuming the rest of the stream
+	for {
+		chunk, recvErr := stream.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			return nil
+		}
+		if recvErr != nil {
+			return recvErr
+		}
+		if chunk == nil {
+			continue
+		}
+		if consumeErr := a.consume(ctx, chunk, rs); consumeErr != nil {
+			return consumeErr
+		}
+	}
+}
+
+// response builds the ChatResponse from the accumulated frames.
+// Note that no tool_call item is written here. ExecuteToolCalls and runOneTool write
+// it just before invoking, which keeps tool_call and tool_result paired and avoids
+// a dangling item when product code decides to skip a call. When the model supplied
+// no ID, one is assigned from the turn's internal counter.
+func (a *stepAccumulator) response(w Writer) *ChatResponse {
 	var calls []ToolCall
-	for _, idx := range toolCallsOrder {
-		c := toolCallsAcc[idx]
+	for _, idx := range a.toolCallsOrder {
+		c := a.toolCalls[idx]
 		if c == nil {
 			continue // unreachable: order and map are appended together
 		}
@@ -210,32 +258,18 @@ func StreamLLMToStep(
 	}
 
 	resp := &ChatResponse{
-		Content:          contentBuf.String(),
-		ReasoningContent: totalReasoning.String(),
-		ReasoningDetails: joinJSONElements(reasoningDetails),
+		Content:          a.content.String(),
+		ReasoningContent: a.totalReasoning.String(),
+		ReasoningDetails: joinJSONElements(a.reasoningDetails),
 		ToolCalls:        calls,
-		FinishReason:     finishReason,
-		Model:            modelID,
+		FinishReason:     a.finishReason,
+		Model:            a.modelID,
+		Usage:            Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
 	}
-	if usage != nil {
-		resp.Usage = *usage
+	if a.usage != nil {
+		resp.Usage = *a.usage
 	}
-
-	// Stage 4: emit LLMCalled, so a sink can accumulate usage at the step and turn
-	// level. Without a usage frame it is not emitted, which avoids polluting the
-	// accumulated fields and an empty UPDATE. The turn root and any step use the same
-	// logic: the scope accumulates along the index chain.
-	if usage != nil && nonZeroUsage(*usage) {
-		if sa, ok := w.(scopeAccessor); ok {
-			scope := sa.underlyingScope()
-			scope.state.emitLLMCalled(ctx, scope, modelID, purpose, *usage, info, modelID)
-		}
-	}
-
-	// Stage 5: OTel. Fill the response attributes (usage, model, finish_reason,
-	// completion) and end the span.
-	finalizeLLMSpan(llmSpan, resp, captureContent, nil)
-	return resp, nil
+	return resp
 }
 
 // joinJSONElements writes raw JSON values back out as one array, keeping their bytes and their

@@ -1,10 +1,11 @@
-package handlerregistry
+package handlerregistry_test
 
 import (
 	"context"
 	"testing"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/handlerregistry"
 )
 
 func stubHandler(context.Context, loom.TurnWriter, []loom.Turn, loom.UserMessage) error {
@@ -12,14 +13,16 @@ func stubHandler(context.Context, loom.TurnWriter, []loom.Turn, loom.UserMessage
 }
 
 func TestRegistry(t *testing.T) {
-	r := NewRegistry()
+	t.Parallel()
+
+	r := handlerregistry.NewRegistry()
 	r.Register("assistant", stubHandler)
 
 	h, ok := r.Lookup("assistant")
 	if !ok || h == nil {
 		t.Fatal("Lookup() did not return registered handler")
 	}
-	if _, ok := r.Lookup("missing"); ok {
+	if _, lookupOK := r.Lookup("missing"); lookupOK {
 		t.Fatal("Lookup() found unregistered handler")
 	}
 	keys := r.Keys()
@@ -29,13 +32,17 @@ func TestRegistry(t *testing.T) {
 }
 
 func TestRegistryRejectsDuplicate(t *testing.T) {
-	r := NewRegistry()
+	t.Parallel()
+
+	r := handlerregistry.NewRegistry()
 	r.Register("assistant", stubHandler)
 	mustPanic(t, func() { r.Register("assistant", stubHandler) })
 }
 
 func TestRegistryRejectsNilHandler(t *testing.T) {
-	mustPanic(t, func() { NewRegistry().Register("assistant", nil) })
+	t.Parallel()
+
+	mustPanic(t, func() { handlerregistry.NewRegistry().Register("assistant", nil) })
 }
 
 func mustPanic(t *testing.T, fn func()) {

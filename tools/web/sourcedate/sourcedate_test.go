@@ -1,13 +1,18 @@
-package sourcedate
+package sourcedate_test
 
 import (
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/loomagent/loom/tools/web/sourcedate"
 )
 
 func TestExtractPublishedDateFromMarkdownLabelled(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC)
-	got, ok := ExtractPublishedDateFromMarkdown(`# Report
+	got, ok := sourcedate.ExtractPublishedDateFromMarkdown(`# Report
 
 Published: Friday, May 30, 2025
 
@@ -19,14 +24,16 @@ Body mentions January 1, 2020 later.
 	if got.At.Format(time.DateOnly) != "2025-05-30" {
 		t.Fatalf("date = %s", got.At.Format(time.DateOnly))
 	}
-	if got.Text != "Friday, May 30, 2025" || got.Source != ReaderMarkdownLabelledDate || got.Confidence != ConfidenceHigh {
+	if got.Text != "Friday, May 30, 2025" || got.Source != sourcedate.ReaderMarkdownLabelledDate || got.Confidence != sourcedate.ConfidenceHigh {
 		t.Fatalf("metadata = %+v", got)
 	}
 }
 
 func TestExtractPublishedDateFromMarkdownTopline(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC)
-	got, ok := ExtractPublishedDateFromMarkdown(`# Justice Department
+	got, ok := sourcedate.ExtractPublishedDateFromMarkdown(`# Justice Department
 
 Friday, May 30, 2025
 
@@ -35,12 +42,14 @@ The Department announced...
 	if !ok {
 		t.Fatalf("expected top-line publication date")
 	}
-	if got.At.Format(time.DateOnly) != "2025-05-30" || got.Source != ReaderMarkdownToplineDate || got.Confidence != ConfidenceMedium {
+	if got.At.Format(time.DateOnly) != "2025-05-30" || got.Source != sourcedate.ReaderMarkdownToplineDate || got.Confidence != sourcedate.ConfidenceMedium {
 		t.Fatalf("metadata = %+v", got)
 	}
 }
 
 func TestExtractPublishedDateFromMarkdownFormats(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name     string
@@ -54,7 +63,9 @@ func TestExtractPublishedDateFromMarkdownFormats(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := ExtractPublishedDateFromMarkdown(tt.markdown, now)
+			t.Parallel()
+
+			got, ok := sourcedate.ExtractPublishedDateFromMarkdown(tt.markdown, now)
 			if !ok {
 				t.Fatal("expected publication date")
 			}
@@ -66,20 +77,24 @@ func TestExtractPublishedDateFromMarkdownFormats(t *testing.T) {
 }
 
 func TestExtractPublishedDateFromMarkdownRejectsImplausibleDates(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC)
 	for _, markdown := range []string{
 		"Published: January 1, 1989",
 		"Published: June 27, 2026",
 	} {
-		if got, ok := ExtractPublishedDateFromMarkdown(markdown, now); ok {
+		if got, ok := sourcedate.ExtractPublishedDateFromMarkdown(markdown, now); ok {
 			t.Fatalf("unexpected publication date: %+v", got)
 		}
 	}
 }
 
 func TestExtractPublishedDateFromMarkdownDoesNotScanBody(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC)
-	_, ok := ExtractPublishedDateFromMarkdown(`# Historical timeline
+	_, ok := sourcedate.ExtractPublishedDateFromMarkdown(`# Historical timeline
 
 This article discusses milestones.
 
@@ -92,9 +107,9 @@ May 30, 2025 was one of the referenced events.
 }
 
 func manyLines(n int) string {
-	out := ""
+	var out strings.Builder
 	for range n {
-		out += "body line\n"
+		out.WriteString("body line\n")
 	}
-	return out
+	return out.String()
 }

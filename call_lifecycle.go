@@ -107,9 +107,9 @@ func prepareInvocation(ctx context.Context, info ModelInfo, streaming bool) cont
 	scope, _ := ctx.Value(callKey{}).(callScope)
 	if scope.id == "" {
 		ctx = WithCallScope(ctx, "")
-		scope = ctx.Value(callKey{}).(callScope)
+		scope, _ = ctx.Value(callKey{}).(callScope)
 	}
-	return context.WithValue(ctx, invocationKey{}, &invocationState{value: Invocation{CallID: scope.id, InvocationID: "invoke_" + rand.Text(), Purpose: scope.purpose, ModelInfo: info, Streaming: streaming}})
+	return context.WithValue(ctx, invocationKey{}, &invocationState{value: Invocation{CallID: scope.id, InvocationID: "invoke_" + rand.Text(), Purpose: scope.purpose, ModelInfo: info, Streaming: streaming}, mu: sync.Mutex{}, observer: nil, active: false, failure: nil})
 }
 
 func InvocationFromContext(ctx context.Context) Invocation {
@@ -157,7 +157,7 @@ func lifecycleFailure(ctx context.Context) error {
 }
 func beginInvocation(ctx context.Context, info ModelInfo, streaming bool, opts ...ObservationOption) (context.Context, bool, error) {
 	ctx = prepareInvocation(ctx, info, streaming)
-	state := ctx.Value(invocationKey{}).(*invocationState)
+	state, _ := ctx.Value(invocationKey{}).(*invocationState)
 	observer, _ := ctx.Value(observerKey{}).(LifecycleObserver)
 	state.mu.Lock()
 	if state.active || observer == nil {
@@ -173,13 +173,13 @@ func beginInvocation(ctx context.Context, info ModelInfo, streaming bool, opts .
 			opt(&cfg)
 		}
 	}
-	event := LifecycleEvent{ID: state.value.InvocationID + ":start", Kind: "call_started", Invocation: state.value, Time: time.Now().UTC()}
+	event := LifecycleEvent{ID: state.value.InvocationID + ":start", Kind: "call_started", Invocation: state.value, Time: time.Now().UTC(), Request: nil, AttemptID: "", Outcome: "", ErrorClass: 0, ProviderReportedModel: "", FinishReason: "", Usage: nil, Err: nil}
 	event.Request = cfg.request
 	return ctx, true, recordLifecycle(ctx, event)
 }
 func endInvocation(ctx context.Context, response *ChatResponse, outcome string, err error) error {
 	inv := InvocationFromContext(ctx)
-	event := LifecycleEvent{ID: inv.InvocationID + ":end", Kind: "call_finished", Invocation: inv, Time: time.Now().UTC(), Outcome: outcome, Err: err}
+	event := LifecycleEvent{ID: inv.InvocationID + ":end", Kind: "call_finished", Invocation: inv, Time: time.Now().UTC(), Outcome: outcome, Err: err, Request: nil, AttemptID: "", ErrorClass: 0, ProviderReportedModel: "", FinishReason: "", Usage: nil}
 	if class, ok := ErrorClassOf(err); ok {
 		event.ErrorClass = class
 	}
@@ -193,14 +193,23 @@ func endInvocation(ctx context.Context, response *ChatResponse, outcome string, 
 	}
 	return recordLifecycle(ctx, event)
 }
+
+// Outcomes a lifecycle event reports for a call or an attempt.
+const (
+	lifecycleOutcomeCompleted   = "completed"
+	lifecycleOutcomeFailed      = "failed"
+	lifecycleOutcomeCancelled   = "cancelled"
+	lifecycleOutcomeInterrupted = "interrupted"
+)
+
 func callOutcome(err error) string {
 	if err == nil {
-		return "completed"
+		return lifecycleOutcomeCompleted
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return "cancelled"
+		return lifecycleOutcomeCancelled
 	}
-	return "failed"
+	return lifecycleOutcomeFailed
 }
 
 // ObserveChat instruments a selected model. Nested wrappers reuse the same
@@ -251,11 +260,12 @@ func ObserveStream(ctx context.Context, info ModelInfo, call func(context.Contex
 		}
 		return nil, errors.Join(err, endInvocation(ctx, nil, callOutcome(err), err))
 	}
-	return wrapIntegrity(&lifecycleStream{Stream: stream, ctx: ctx}), nil
+	return wrapIntegrity(&lifecycleStream{Stream: stream, ctx: ctx, mu: sync.Mutex{}, response: ChatResponse{Content: "", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, finishing: nil, finishErr: nil, closeOnce: sync.Once{}, closeErr: nil}), nil
 }
 
 type lifecycleStream struct {
 	Stream
+
 	ctx       context.Context
 	mu        sync.Mutex
 	response  ChatResponse
@@ -283,8 +293,8 @@ func (s *lifecycleStream) end(outcome string, err error) error {
 	response := s.response
 	s.mu.Unlock()
 	err = errors.Join(err, lifecycleFailure(s.ctx))
-	if err != nil && outcome == "completed" {
-		outcome = "failed"
+	if err != nil && outcome == lifecycleOutcomeCompleted {
+		outcome = lifecycleOutcomeFailed
 	}
 	finishErr := errors.Join(lifecycleFailure(s.ctx), endInvocation(s.ctx, &response, outcome, err))
 	s.mu.Lock()
@@ -309,27 +319,35 @@ func (s *lifecycleStream) Recv() (*Chunk, error) {
 	}
 	s.mu.Unlock()
 	if err != nil {
-		outcome := callOutcome(err)
-		if errors.Is(err, io.EOF) {
-			outcome = "completed"
-		}
-		terminalErr := err
-		if errors.Is(err, io.EOF) {
-			terminalErr = nil
-		}
-		if finishErr := s.end(outcome, terminalErr); finishErr != nil {
-			if errors.Is(err, io.EOF) {
-				return chunk, finishErr
-			}
-			return chunk, errors.Join(err, finishErr)
-		}
+		return chunk, s.endAfterRecv(err)
 	}
-	return chunk, err
+	return chunk, nil
+}
+
+// endAfterRecv ends the call after Recv returned err, and returns the error
+// Recv reports: err itself, or err joined with a failure to end the call.
+func (s *lifecycleStream) endAfterRecv(err error) error {
+	outcome := callOutcome(err)
+	if errors.Is(err, io.EOF) {
+		outcome = lifecycleOutcomeCompleted
+	}
+	terminalErr := err
+	if errors.Is(err, io.EOF) {
+		terminalErr = nil
+	}
+	finishErr := s.end(outcome, terminalErr)
+	if finishErr == nil {
+		return err
+	}
+	if errors.Is(err, io.EOF) {
+		return finishErr
+	}
+	return errors.Join(err, finishErr)
 }
 func (s *lifecycleStream) Close() error {
 	s.closeOnce.Do(func() {
 		s.closeErr = s.Stream.Close()
-		s.closeErr = errors.Join(s.closeErr, s.end("interrupted", s.closeErr))
+		s.closeErr = errors.Join(s.closeErr, s.end(lifecycleOutcomeInterrupted, s.closeErr))
 	})
 	return s.closeErr
 }
@@ -347,12 +365,12 @@ func acquireAttempt(ctx context.Context, cfg *RetryConfig, rateLimitStarted time
 		return permit, nil
 	}
 	id := AttemptIDFromContext(ctx)
-	event := LifecycleEvent{ID: id + ":start", Kind: "attempt_started", Invocation: inv, AttemptID: id, Time: time.Now().UTC()}
-	if err := recordLifecycle(ctx, event); err != nil {
-		finishAttempt(permit, AttemptResult{Err: err, ErrorClass: ErrorClassPermanent})
-		return nil, err
+	event := LifecycleEvent{ID: id + ":start", Kind: "attempt_started", Invocation: inv, AttemptID: id, Time: time.Now().UTC(), Request: nil, Outcome: "", ErrorClass: 0, ProviderReportedModel: "", FinishReason: "", Usage: nil, Err: nil}
+	if recordLifecycleErr := recordLifecycle(ctx, event); recordLifecycleErr != nil {
+		finishAttempt(permit, AttemptResult{Err: recordLifecycleErr, ErrorClass: ErrorClassPermanent, Success: false, RetryAfter: 0, ServiceUnavailable: false})
+		return nil, recordLifecycleErr
 	}
-	return &lifecyclePermit{inner: permit, ctx: ctx, id: id, inv: inv}, nil
+	return &lifecyclePermit{inner: permit, ctx: ctx, id: id, inv: inv, once: sync.Once{}}, nil
 }
 
 type lifecyclePermit struct {
@@ -366,15 +384,16 @@ type lifecyclePermit struct {
 func (p *lifecyclePermit) Finish(result AttemptResult) {
 	p.once.Do(func() {
 		finishAttempt(p.inner, result)
-		outcome := "failed"
-		if result.Success {
-			outcome = "completed"
-		} else if result.Err == nil {
-			outcome = "interrupted"
-		} else {
+		var outcome string
+		switch {
+		case result.Success:
+			outcome = lifecycleOutcomeCompleted
+		case result.Err == nil:
+			outcome = lifecycleOutcomeInterrupted
+		default:
 			outcome = callOutcome(result.Err)
 		}
-		_ = recordLifecycle(p.ctx, LifecycleEvent{ID: p.id + ":end", Kind: "attempt_finished", Invocation: p.inv, AttemptID: p.id, Time: time.Now().UTC(), Outcome: outcome, ErrorClass: result.ErrorClass, Err: result.Err})
+		_ = recordLifecycle(p.ctx, LifecycleEvent{ID: p.id + ":end", Kind: "attempt_finished", Invocation: p.inv, AttemptID: p.id, Time: time.Now().UTC(), Outcome: outcome, ErrorClass: result.ErrorClass, Err: result.Err, Request: nil, ProviderReportedModel: "", FinishReason: "", Usage: nil})
 	})
 }
 

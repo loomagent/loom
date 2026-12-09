@@ -1,18 +1,21 @@
-package loom
+package loom_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
+
+	"github.com/loomagent/loom"
 )
 
 // mockStream stands in for the Stream interface, returning a preset chunk sequence.
 type mockStream struct {
-	chunks []*Chunk
+	chunks []*loom.Chunk
 	idx    int
 }
 
-func (s *mockStream) Recv() (*Chunk, error) {
+func (s *mockStream) Recv() (*loom.Chunk, error) {
 	if s.idx >= len(s.chunks) {
 		return nil, io.EOF
 	}
@@ -25,46 +28,48 @@ func (s *mockStream) Close() error { return nil }
 
 // mockChatModel implements ChatModel; Stream returns a preset mockStream.
 type mockChatModel struct {
-	chunks []*Chunk
+	chunks []*loom.Chunk
 }
 
 func (m *mockChatModel) Name() string { return "mock" }
 
-func (m *mockChatModel) Capabilities() ModelCapabilities { return ModelCapabilities{} }
+func (m *mockChatModel) Capabilities() loom.ModelCapabilities { return loom.ModelCapabilities{} }
 
-func (m *mockChatModel) Chat(context.Context, ChatRequest) (*ChatResponse, error) {
-	return nil, nil
+func (m *mockChatModel) Chat(context.Context, loom.ChatRequest) (*loom.ChatResponse, error) {
+	return nil, errors.New("mockChatModel only streams")
 }
 
-func (m *mockChatModel) Stream(context.Context, ChatRequest) (Stream, error) {
-	return &mockStream{chunks: m.chunks}, nil
+func (m *mockChatModel) Stream(context.Context, loom.ChatRequest) (loom.Stream, error) {
+	return &mockStream{chunks: m.chunks, idx: 0}, nil
 }
 
 func TestStreamLLMToStep_ReasoningAndContent(t *testing.T) {
-	model := &mockChatModel{chunks: []*Chunk{
-		{ReasoningContentDelta: "thinking"},
-		{ReasoningContentDelta: " more"},
-		{ContentDelta: "Hello"},
-		{ContentDelta: " world"},
-		{FinishReason: FinishReasonStop, Usage: &Usage{PromptTokens: 10, CompletionTokens: 5}},
+	t.Parallel()
+
+	model := &mockChatModel{chunks: []*loom.Chunk{
+		{ReasoningContentDelta: "thinking", ContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""},
+		{ReasoningContentDelta: " more", ContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""},
+		{ContentDelta: "Hello", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""},
+		{ContentDelta: " world", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""},
+		{FinishReason: loom.FinishReasonStop, Usage: &loom.Usage{PromptTokens: 10, CompletionTokens: 5, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Model: ""},
 	}}
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
-		resp, err := StreamLLMToStep(ctx, w, "test", model, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("test task")}}}})
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		resp, err := loom.StreamLLMToStep(ctx, w, "test", model, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil})
 		if err != nil {
 			return err
 		}
 		if resp.Content != "Hello world" {
 			t.Errorf("content: %q", resp.Content)
 		}
-		if resp.FinishReason != FinishReasonStop {
+		if resp.FinishReason != loom.FinishReasonStop {
 			t.Errorf("finish: %s", resp.FinishReason)
 		}
 		if resp.Usage.PromptTokens != 10 {
 			t.Errorf("usage: %+v", resp.Usage)
 		}
 		return w.FinalAnswer(ctx, resp.Content)
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
@@ -73,7 +78,7 @@ func TestStreamLLMToStep_ReasoningAndContent(t *testing.T) {
 	if len(turn.Items) != 2 {
 		t.Fatalf("items: %d", len(turn.Items))
 	}
-	if turn.Items[0].Kind != ItemKindReasoning {
+	if turn.Items[0].Kind != loom.ItemKindReasoning {
 		t.Fatalf("[0].Kind: %s", turn.Items[0].Kind)
 	}
 	if turn.Items[0].Text != "thinking more" {
@@ -82,14 +87,16 @@ func TestStreamLLMToStep_ReasoningAndContent(t *testing.T) {
 }
 
 func TestStreamLLMToStep_ToolCallOnly(t *testing.T) {
-	model := &mockChatModel{chunks: []*Chunk{
-		{ToolCallDeltas: []ToolCallDelta{{Index: 0, ID: "c1", Name: "search", Arguments: `{"q":`}}},
-		{ToolCallDeltas: []ToolCallDelta{{Index: 0, Arguments: `"ai"}`}}},
-		{FinishReason: FinishReasonToolCalls},
+	t.Parallel()
+
+	model := &mockChatModel{chunks: []*loom.Chunk{
+		{ToolCallDeltas: []loom.ToolCallDelta{{Index: 0, ID: "c1", Name: "search", Arguments: `{"q":`}}, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, FinishReason: "", Usage: nil, Model: ""},
+		{ToolCallDeltas: []loom.ToolCallDelta{{Index: 0, Arguments: `"ai"}`, ID: "", Name: ""}}, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, FinishReason: "", Usage: nil, Model: ""},
+		{FinishReason: loom.FinishReasonToolCalls, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Usage: nil, Model: ""},
 	}}
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
-		resp, err := StreamLLMToStep(ctx, w, "test", model, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("test task")}}}})
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		resp, err := loom.StreamLLMToStep(ctx, w, "test", model, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil})
 		if err != nil {
 			return err
 		}
@@ -103,7 +110,7 @@ func TestStreamLLMToStep_ToolCallOnly(t *testing.T) {
 			t.Errorf("call: %+v", resp.ToolCalls[0])
 		}
 		return w.FinalAnswer(ctx, "done")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
@@ -114,20 +121,22 @@ func TestStreamLLMToStep_ToolCallOnly(t *testing.T) {
 	if len(turn.Items) != 1 {
 		t.Fatalf("items: %d, want 1 (only final_answer); items=%+v", len(turn.Items), turn.Items)
 	}
-	if turn.Items[0].Kind != ItemKindFinalAnswer {
+	if turn.Items[0].Kind != loom.ItemKindFinalAnswer {
 		t.Errorf("[0].Kind: %s", turn.Items[0].Kind)
 	}
 }
 
 func TestStreamLLMToStep_ReasoningPlusToolCall(t *testing.T) {
-	model := &mockChatModel{chunks: []*Chunk{
-		{ReasoningContentDelta: "I need to search"},
-		{ToolCallDeltas: []ToolCallDelta{{Index: 0, ID: "c1", Name: "search", Arguments: `{}`}}},
-		{FinishReason: FinishReasonToolCalls},
+	t.Parallel()
+
+	model := &mockChatModel{chunks: []*loom.Chunk{
+		{ReasoningContentDelta: "I need to search", ContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""},
+		{ToolCallDeltas: []loom.ToolCallDelta{{Index: 0, ID: "c1", Name: "search", Arguments: `{}`}}, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, FinishReason: "", Usage: nil, Model: ""},
+		{FinishReason: loom.FinishReasonToolCalls, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Usage: nil, Model: ""},
 	}}
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
-		resp, err := StreamLLMToStep(ctx, w, "test", model, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("test task")}}}})
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		resp, err := loom.StreamLLMToStep(ctx, w, "test", model, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil})
 		if err != nil {
 			return err
 		}
@@ -135,7 +144,7 @@ func TestStreamLLMToStep_ReasoningPlusToolCall(t *testing.T) {
 			t.Errorf("tool_calls: %d", len(resp.ToolCalls))
 		}
 		return w.FinalAnswer(ctx, "done")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
@@ -145,10 +154,10 @@ func TestStreamLLMToStep_ReasoningPlusToolCall(t *testing.T) {
 	if len(turn.Items) != 2 {
 		t.Fatalf("items: %d, want 2 (reasoning + final_answer); items=%+v", len(turn.Items), turn.Items)
 	}
-	if turn.Items[0].Kind != ItemKindReasoning || turn.Items[0].Text != "I need to search" {
+	if turn.Items[0].Kind != loom.ItemKindReasoning || turn.Items[0].Text != "I need to search" {
 		t.Errorf("reasoning: %+v", turn.Items[0])
 	}
-	if turn.Items[1].Kind != ItemKindFinalAnswer {
+	if turn.Items[1].Kind != loom.ItemKindFinalAnswer {
 		t.Errorf("final_answer: %+v", turn.Items[1])
 	}
 }
@@ -157,39 +166,9 @@ func TestStreamLLMToStep_ReasoningPlusToolCall(t *testing.T) {
 // sum over every LLM call, a nested step's own Item.Usage is the sum over its subtree,
 // and sibling steps accumulate independently without contaminating each other.
 func TestStreamLLMToStep_UsageAccumulation(t *testing.T) {
-	makeModel := func(prompt, completion uint64) *mockChatModel {
-		return &mockChatModel{chunks: []*Chunk{
-			{ContentDelta: "ok"},
-			{FinishReason: FinishReasonStop, Usage: &Usage{PromptTokens: prompt, CompletionTokens: completion, TotalTokens: prompt + completion}},
-		}}
-	}
+	t.Parallel()
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-		// LLM call #1, hanging off the turn root
-		if _, err := StreamLLMToStep(ctx, w, "root", makeModel(10, 5), ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("test task")}}}}); err != nil {
-			return err
-		}
-		// step A: two LLM calls, with step C nested inside
-		if err := w.Step(ctx, "A", func(ctx context.Context, stepA Step) error {
-			if _, err := StreamLLMToStep(ctx, stepA, "step_a", makeModel(20, 10), ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("test task")}}}}); err != nil {
-				return err
-			}
-			return stepA.Step(ctx, "C", func(ctx context.Context, stepC Step) error {
-				_, err := StreamLLMToStep(ctx, stepC, "step_c", makeModel(30, 15), ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("test task")}}}})
-				return err
-			})
-		}); err != nil {
-			return err
-		}
-		// step B: one LLM call, a sibling of A
-		if err := w.Step(ctx, "B", func(ctx context.Context, stepB Step) error {
-			_, err := StreamLLMToStep(ctx, stepB, "step_b", makeModel(40, 20), ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("test task")}}}})
-			return err
-		}); err != nil {
-			return err
-		}
-		return w.FinalAnswer(ctx, "done")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	turn, _ := loom.Run(t.Context(), runUsageAccumulationSteps, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
@@ -213,10 +192,10 @@ func TestStreamLLMToStep_UsageAccumulation(t *testing.T) {
 	}
 	stepA := &turn.Items[0]
 	stepB := &turn.Items[1]
-	if stepA.Kind != ItemKindStep || stepA.Label != "A" {
+	if stepA.Kind != loom.ItemKindStep || stepA.Label != "A" {
 		t.Fatalf("[0] = %+v, want step A", stepA)
 	}
-	if stepB.Kind != ItemKindStep || stepB.Label != "B" {
+	if stepB.Kind != loom.ItemKindStep || stepB.Label != "B" {
 		t.Fatalf("[1] = %+v, want step B", stepB)
 	}
 	if got := stepA.Usage; got.PromptTokens != 50 || got.CompletionTokens != 25 {
@@ -230,10 +209,47 @@ func TestStreamLLMToStep_UsageAccumulation(t *testing.T) {
 		t.Fatalf("stepA.Children: %d, want 1 (nested step C)", len(stepA.Children))
 	}
 	stepC := &stepA.Children[0]
-	if stepC.Kind != ItemKindStep || stepC.Label != "C" {
+	if stepC.Kind != loom.ItemKindStep || stepC.Label != "C" {
 		t.Fatalf("stepC = %+v, want step C", stepC)
 	}
 	if got := stepC.Usage; got.PromptTokens != 30 || got.CompletionTokens != 15 {
 		t.Errorf("stepC.Usage = %+v, want prompt=30 completion=15", got)
 	}
+}
+
+// usageAccumulationModel returns a model that answers "ok" and reports the given token usage.
+func usageAccumulationModel(prompt, completion uint64) *mockChatModel {
+	return &mockChatModel{chunks: []*loom.Chunk{
+		{ContentDelta: "ok", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""},
+		{FinishReason: loom.FinishReasonStop, Usage: &loom.Usage{PromptTokens: prompt, CompletionTokens: completion, TotalTokens: prompt + completion, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false}, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Model: ""},
+	}}
+}
+
+// runUsageAccumulationSteps makes one LLM call on the turn root, two in step A (one of them in
+// its nested step C), and one in step B, then answers.
+func runUsageAccumulationSteps(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+	// LLM call #1, hanging off the turn root
+	if _, err := loom.StreamLLMToStep(ctx, w, "root", usageAccumulationModel(10, 5), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil}); err != nil {
+		return err
+	}
+	// step A: two LLM calls, with step C nested inside
+	if err := w.Step(ctx, "A", func(ctx context.Context, stepA loom.Step) error {
+		if _, err := loom.StreamLLMToStep(ctx, stepA, "step_a", usageAccumulationModel(20, 10), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil}); err != nil {
+			return err
+		}
+		return stepA.Step(ctx, "C", func(ctx context.Context, stepC loom.Step) error {
+			_, err := loom.StreamLLMToStep(ctx, stepC, "step_c", usageAccumulationModel(30, 15), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil})
+			return err
+		})
+	}); err != nil {
+		return err
+	}
+	// step B: one LLM call, a sibling of A
+	if err := w.Step(ctx, "B", func(ctx context.Context, stepB loom.Step) error {
+		_, err := loom.StreamLLMToStep(ctx, stepB, "step_b", usageAccumulationModel(40, 20), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil})
+		return err
+	}); err != nil {
+		return err
+	}
+	return w.FinalAnswer(ctx, "done")
 }

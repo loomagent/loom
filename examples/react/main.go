@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/react"
@@ -35,19 +36,42 @@ func main() {
 			ReasoningContent: "The question is about a build term, so look it up.",
 			ToolCalls:        []loom.ToolCall{{ID: "call_1", Name: "lookup", Arguments: `{"query":"phony target"}`}},
 			FinishReason:     loom.FinishReasonToolCalls,
+			Content:          "",
+			ReasoningDetails: nil,
+			Usage:            loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
+			Model:            "",
 		},
-		{ToolCalls: []loom.ToolCall{{ID: "call_2", Name: "finalize_answer", Arguments: `{}`}}, FinishReason: loom.FinishReasonToolCalls},
-		{ReasoningContent: "Use the glossary definition.", Content: "A phony target is a build rule that produces no file of its own.", FinishReason: loom.FinishReasonStop},
-	}}
+		{ToolCalls: []loom.ToolCall{{ID: "call_2", Name: "finalize_answer", Arguments: `{}`}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{ReasoningContent: "Use the glossary definition.", Content: "A phony target is a build rule that produces no file of its own.", FinishReason: loom.FinishReasonStop, ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+	}, steps: 0}
 
 	sink := loom.NewMemorySink()
 	turn, err := loom.Run(context.Background(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, input loom.UserMessage) error {
 		_, err := react.RunToFinalAnswer(ctx, w, react.Config{
-			Messages:  []loom.Message{{Role: loom.RoleUser, Parts: input.Parts}},
-			Model:     model,
-			Tools:     loom.NewToolRegistry(tool, finalize),
-			Purpose:   "glossary",
-			Reasoning: loom.Reasoning{Mode: loom.ReasoningModeEnabled},
+			Messages:                  []loom.Message{{Role: loom.RoleUser, Parts: input.Parts, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Model:                     model,
+			Tools:                     loom.NewToolRegistry(tool, finalize),
+			Purpose:                   "glossary",
+			Reasoning:                 loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: ""},
+			SensitiveFallback:         nil,
+			MaxSteps:                  0,
+			MaxToolRounds:             0,
+			MaxToolCalls:              0,
+			ToolCallLimits:            nil,
+			MaxConsecutiveRefusals:    0,
+			SoftLandingPrompt:         "",
+			ToolPhaseEndedPrompt:      "",
+			SoftLandingReserve:        0,
+			DeadlineSoftLandingPrompt: "",
+			CallModel:                 nil,
+			PrepareModelCallContext:   nil,
+			ReserveTools:              nil,
+			ExecuteTools:              nil,
+			MaxTokens:                 nil,
+			StepPolicies:              nil,
+			AfterToolsPolicies:        nil,
+			FinishPolicies:            nil,
+			TransformToolResults:      nil,
 		})
 		return err
 	}, loom.RunOptions{
@@ -55,19 +79,26 @@ func main() {
 		Input:          loom.TextUserMessage("What is a phony target?"),
 		Sinks:          []loom.Sink{sink},
 		StrictSink:     true,
+		History:        nil,
+		TurnIndex:      0,
+		Metadata:       nil,
+		OnSinkErr:      nil,
+		CaptureContent: false,
+		AgentName:      "",
+		SpanAttributes: nil,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	fmt.Printf("turn %s (%s) in %d steps\n", turn.Status, turn.CloseReason.Code, model.steps)
+	emitf("turn %s (%s) in %d steps\n", turn.Status, turn.CloseReason.Code, model.steps)
 	for _, item := range turn.Items {
 		printItem(item, "  ")
 	}
 	for _, call := range sink.LLMCalls() {
-		fmt.Printf("  model call: %s purpose=%s tokens=%d\n", call.Model, call.Purpose, call.Usage.TotalTokens)
+		emitf("  model call: %s purpose=%s tokens=%d\n", call.Model, call.Purpose, call.Usage.TotalTokens)
 	}
-	fmt.Printf("  turn total: %d tokens over %d calls\n", turn.Usage.TotalTokens, len(sink.LLMCalls()))
+	emitf("  turn total: %d tokens over %d calls\n", turn.Usage.TotalTokens, len(sink.LLMCalls()))
 }
 
 // scriptedModel replays the responses a provider would stream, and records what it was asked
@@ -94,11 +125,15 @@ func (m *scriptedModel) Stream(_ context.Context, _ loom.ChatRequest) (loom.Stre
 
 	// Emit reasoning and content in separate increments, then finish with usage.
 	// This fake provider needs no credentials and makes no network requests.
-	usage := loom.Usage{PromptTokens: 24, CompletionTokens: 12, TotalTokens: 36}
+	usage := loom.Usage{PromptTokens: 24, CompletionTokens: 12, TotalTokens: 36, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false}
 	chunk := &loom.Chunk{
-		FinishReason: response.FinishReason,
-		Model:        m.Name(),
-		Usage:        &usage,
+		FinishReason:          response.FinishReason,
+		Model:                 m.Name(),
+		Usage:                 &usage,
+		ContentDelta:          "",
+		ReasoningContentDelta: "",
+		ReasoningDetails:      nil,
+		ToolCallDeltas:        nil,
 	}
 	for index, call := range response.ToolCalls {
 		chunk.ToolCallDeltas = append(chunk.ToolCallDeltas, loom.ToolCallDelta{
@@ -107,10 +142,10 @@ func (m *scriptedModel) Stream(_ context.Context, _ loom.ChatRequest) (loom.Stre
 	}
 	var chunks []*loom.Chunk
 	for _, r := range response.ReasoningContent {
-		chunks = append(chunks, &loom.Chunk{ReasoningContentDelta: string(r)})
+		chunks = append(chunks, &loom.Chunk{ReasoningContentDelta: string(r), ContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""})
 	}
 	for _, r := range response.Content {
-		chunks = append(chunks, &loom.Chunk{ContentDelta: string(r)})
+		chunks = append(chunks, &loom.Chunk{ContentDelta: string(r), ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""})
 	}
 	chunks = append(chunks, chunk)
 	return &sliceStream{chunks: chunks}, nil
@@ -139,12 +174,24 @@ func printItem(item loom.Item, indent string) {
 		label = item.Output
 	case loom.ItemKindToolCall:
 		label = item.ToolName + "(" + item.Arguments + ")"
+	case loom.ItemKindUserMessage, loom.ItemKindReasoning, loom.ItemKindStep, loom.ItemKindFinalAnswer:
+		// These show their label and text.
+	default:
+		// So does any kind added later.
 	}
 	if label == "" {
 		label = "—"
 	}
-	fmt.Printf("%s%-13s %s\n", indent, item.Kind, label)
+	emitf("%s%-13s %s\n", indent, item.Kind, label)
 	for _, child := range item.Children {
 		printItem(child, indent+"  ")
+	}
+}
+
+// emitf writes one piece of the example's report to standard output; an output that cannot be
+// written ends the example, since nothing it shows would reach the reader.
+func emitf(format string, args ...any) {
+	if _, err := fmt.Fprintf(os.Stdout, format, args...); err != nil {
+		log.Fatal(err)
 	}
 }

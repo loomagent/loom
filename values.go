@@ -14,7 +14,7 @@ type UserMessage struct {
 
 // TextUserMessage builds a user message that says text and carries nothing else.
 func TextUserMessage(text string) UserMessage {
-	return UserMessage{Parts: []ContentPart{TextPart(text)}}
+	return UserMessage{Parts: []ContentPart{TextPart(text)}, Source: "", Purpose: ""}
 }
 
 // ToolResult is the outcome of running a tool, written through

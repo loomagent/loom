@@ -1,4 +1,4 @@
-package ark
+package ark_test
 
 import (
 	jsonv2 "encoding/json/v2"
@@ -10,15 +10,18 @@ import (
 	"testing"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/providers/ark"
 )
+
+type usagePresenceCase struct {
+	name, usage string
+	known       bool
+	tokens      uint64
+}
 
 func TestUsagePresenceOnWire(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name, usage string
-		known       bool
-		tokens      uint64
-	}{
+	cases := []usagePresenceCase{
 		{"missing usage", "", false, 0},
 		{"null usage", `,"usage":null`, false, 0},
 		{"missing details", `,"usage":{"total_tokens":12}`, false, 0},
@@ -32,81 +35,114 @@ func TestUsagePresenceOnWire(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(fmt.Sprintf("%s/stream=%v", tc.name, stream), func(t *testing.T) {
 				t.Parallel()
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer test" {
-						t.Errorf("request contract: %s", r.URL.Path)
-					}
-					raw, err := io.ReadAll(r.Body)
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					var body map[string]any
-					if err := jsonv2.Unmarshal(raw, &body); err != nil {
-						t.Error(err)
-						return
-					}
-					if body["thinking"].(map[string]any)["type"] != "disabled" {
-						t.Error("reasoning switch changed")
-					}
-					if stream {
-						w.Header().Set("Content-Type", "text/event-stream")
-						_, _ = fmt.Fprint(w, "data: {\"model\":\"ark-future\",\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n")
-						_, _ = fmt.Fprintf(w, "data: {\"choices\":[]%s}\n\n", tc.usage)
-						// Explicit missing telemetry after a known frame must not inherit it.
-						_, _ = fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{}}\n\ndata: [DONE]\n\n")
-					} else {
-						_, _ = fmt.Fprintf(w, `{"model":"ark-future","choices":[{"message":{"content":"answer"},"finish_reason":"stop"}]%s}`, tc.usage)
-					}
-				}))
-				defer server.Close()
-				m, err := New(Config{APIKey: "test", BaseURL: server.URL, ModelName: "ark-future", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
+				server := httptest.NewTestServer(t, usagePresenceHandler(t, stream, tc.usage))
+				client := server.Client()
+				m, err := ark.New(ark.Config{APIKey: "test", BaseURL: server.URL, ModelName: "ark-future", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Capabilities: nil, RequestHeaders: nil, HTTPClient: client})
 				if err != nil {
 					t.Fatal(err)
 				}
-				req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hello")}}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled}}
+				req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hello")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
 				var got loom.Usage
 				if stream {
-					s, err := m.Stream(t.Context(), req)
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer func() { _ = s.Close() }()
-					first, err := s.Recv()
-					if err != nil || first.ContentDelta != "answer" || first.Usage != nil {
-						t.Fatalf("first=%+v err=%v", first, err)
-					}
-					chunk, err := s.Recv()
-					if err != nil {
-						t.Fatal(err)
-					}
-					if chunk.Usage != nil {
-						got = *chunk.Usage
-					}
-					last, err := s.Recv()
-					if err != nil || last.Usage == nil || last.Usage.ReasoningTokensKnown {
-						t.Fatalf("leaked presence: %+v %v", last, err)
-					}
-					if _, err := s.Recv(); !errors.Is(err, io.EOF) {
-						t.Fatalf("end=%v", err)
-					}
+					got = streamedUsage(t, m, req)
 				} else {
-					out, err := m.Chat(t.Context(), req)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if out.Content != "answer" {
-						t.Fatal(out.Content)
-					}
-					got = out.Usage
+					got = chatUsage(t, m, req)
 				}
-				if got.ReasoningTokensKnown != tc.known || got.ReasoningTokens != tc.tokens {
-					t.Fatalf("got=%+v want known=%v tokens=%d", got, tc.known, tc.tokens)
-				}
-				if tc.name == "zero" && (got.PromptTokens != 5 || got.CompletionTokens != 7 || got.TotalTokens != 12 || got.CachedTokens != 2) {
-					t.Fatalf("usage fields lost: %+v", got)
-				}
+				assertUsagePresence(t, tc, got)
 			})
 		}
+	}
+}
+
+// usagePresenceHandler checks the request contract and answers with the case's usage on the
+// unary or streamed wire shape.
+func usagePresenceHandler(t *testing.T, stream bool, usage string) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !usagePresenceRequestOK(t, r) {
+			return
+		}
+		if stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"model\":\"ark-future\",\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n")
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[]%s}\n\n", usage)
+			// Explicit missing telemetry after a known frame must not inherit it.
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{}}\n\ndata: [DONE]\n\n")
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"model":"ark-future","choices":[{"message":{"content":"answer"},"finish_reason":"stop"}]%s}`, usage)
+	})
+}
+
+// usagePresenceRequestOK reports the request contract violations and whether the body decoded.
+func usagePresenceRequestOK(t *testing.T, r *http.Request) bool {
+	t.Helper()
+	if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer test" {
+		t.Errorf("request contract: %s", r.URL.Path)
+	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Error(err)
+		return false
+	}
+	var body map[string]any
+	if unmarshalErr := jsonv2.Unmarshal(raw, &body); unmarshalErr != nil {
+		t.Error(unmarshalErr)
+		return false
+	}
+	if body["thinking"].(map[string]any)["type"] != "disabled" {
+		t.Error("reasoning switch changed")
+	}
+	return true
+}
+
+func streamedUsage(t *testing.T, m loom.ChatModel, req loom.ChatRequest) loom.Usage {
+	t.Helper()
+	var got loom.Usage
+	s, streamErr := m.Stream(t.Context(), req)
+	if streamErr != nil {
+		t.Fatal(streamErr)
+	}
+	defer func() { _ = s.Close() }()
+	first, streamErr := s.Recv()
+	if streamErr != nil || first.ContentDelta != "answer" || first.Usage != nil {
+		t.Fatalf("first=%+v err=%v", first, streamErr)
+	}
+	chunk, streamErr := s.Recv()
+	if streamErr != nil {
+		t.Fatal(streamErr)
+	}
+	if chunk.Usage != nil {
+		got = *chunk.Usage
+	}
+	last, streamErr := s.Recv()
+	if streamErr != nil || last.Usage == nil || last.Usage.ReasoningTokensKnown {
+		t.Fatalf("leaked presence: %+v %v", last, streamErr)
+	}
+	if _, recvErr := s.Recv(); !errors.Is(recvErr, io.EOF) {
+		t.Fatalf("end=%v", recvErr)
+	}
+	return got
+}
+
+func chatUsage(t *testing.T, m loom.ChatModel, req loom.ChatRequest) loom.Usage {
+	t.Helper()
+	out, chatErr := m.Chat(t.Context(), req)
+	if chatErr != nil {
+		t.Fatal(chatErr)
+	}
+	if out.Content != "answer" {
+		t.Fatal(out.Content)
+	}
+	return out.Usage
+}
+
+func assertUsagePresence(t *testing.T, tc usagePresenceCase, got loom.Usage) {
+	t.Helper()
+	if got.ReasoningTokensKnown != tc.known || got.ReasoningTokens != tc.tokens {
+		t.Fatalf("got=%+v want known=%v tokens=%d", got, tc.known, tc.tokens)
+	}
+	if tc.name == "zero" && (got.PromptTokens != 5 || got.CompletionTokens != 7 || got.TotalTokens != 12 || got.CachedTokens != 2) {
+		t.Fatalf("usage fields lost: %+v", got)
 	}
 }

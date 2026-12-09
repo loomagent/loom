@@ -1,4 +1,6 @@
 // Package react provides a provider-neutral ReAct loop for Loom agents.
+//
+//nolint:godoclint // other files carry file comments that go doc also shows; kept so the docs stay unchanged
 package react
 
 import (
@@ -258,45 +260,142 @@ func RunToFinalAnswer(ctx context.Context, w loom.TurnWriter, cfg Config) (*Resu
 }
 
 func run(ctx context.Context, w loom.Writer, finalWriter loom.TurnWriter, cfg Config) (*Result, error) {
-	if cfg.Model == nil {
-		return nil, errors.New("react: Model is required")
+	r, err := newRunner(ctx, w, finalWriter, cfg)
+	if err != nil {
+		return nil, err
 	}
-	if cfg.Tools == nil {
-		return nil, errors.New("react: Tools is required")
+	for step := uint64(0); ; step++ {
+		if errErr := ctx.Err(); errErr != nil {
+			return nil, errErr
+		}
+		result, done, stepErr := r.runStep(ctx, step)
+		if stepErr != nil {
+			return nil, stepErr
+		}
+		if done {
+			return result, nil
+		}
 	}
-	if w == nil {
-		return nil, errors.New("react: Writer is required")
-	}
-	if cfg.CallModel != nil && cfg.SensitiveFallback != nil {
-		return nil, errors.New("react: CallModel owns fallback; do not also configure SensitiveFallback")
+}
+
+// runner holds the configuration derived once per run and the state carried
+// from one ReAct step to the next.
+type runner struct {
+	w              loom.Writer
+	finalWriter    loom.TurnWriter
+	cfg            Config
+	purpose        string
+	reasoning      loom.Reasoning
+	finalReasoning loom.Reasoning
+	allTools       []*loom.ToolInfo
+	freeTools      map[string]bool
+	terminalTools  map[string]bool
+	maxRefusals    uint64
+	// A registry that still offers a phase-ending tool must not be force-finalized
+	// by research exhaustion: the model is instructed to end the phase through that
+	// tool on its own, and a tool-free soft landing would bypass it.
+	hasPhaseEnd bool
+
+	refusedInARow      uint64
+	toolPhaseEnded     bool
+	endedByTool        string
+	finalizationReason string
+	msgs               []loom.Message
+	uses               map[string]uint64
+	totalUses          uint64
+	toolRounds         uint64
+}
+
+func newRunner(ctx context.Context, w loom.Writer, finalWriter loom.TurnWriter, cfg Config) (*runner, error) {
+	if err := validateRunConfig(w, cfg); err != nil {
+		return nil, err
 	}
 	purpose := strings.TrimSpace(cfg.Purpose)
 	if purpose == "" {
 		purpose = "react"
 	}
+	reasoning, finalReasoning, err := resolveRunReasoning(cfg, finalWriter != nil)
+	if err != nil {
+		return nil, err
+	}
+	allTools, freeTools, terminalTools, err := runTools(ctx, cfg, purpose)
+	if err != nil {
+		return nil, err
+	}
+	maxRefusals := cfg.MaxConsecutiveRefusals
+	if maxRefusals == 0 {
+		maxRefusals = defaultMaxConsecutiveRefusals
+	}
+	return &runner{
+		w:                  w,
+		finalWriter:        finalWriter,
+		cfg:                cfg,
+		purpose:            purpose,
+		reasoning:          reasoning,
+		finalReasoning:     finalReasoning,
+		allTools:           allTools,
+		freeTools:          freeTools,
+		terminalTools:      terminalTools,
+		maxRefusals:        maxRefusals,
+		hasPhaseEnd:        len(terminalTools) > 0,
+		refusedInARow:      0,
+		toolPhaseEnded:     false,
+		endedByTool:        "",
+		finalizationReason: "",
+		msgs:               append([]loom.Message(nil), cfg.Messages...),
+		uses:               make(map[string]uint64, len(cfg.ToolCallLimits)),
+		totalUses:          0,
+		toolRounds:         0,
+	}, nil
+}
+
+func validateRunConfig(w loom.Writer, cfg Config) error {
+	if cfg.Model == nil {
+		return errors.New("react: Model is required")
+	}
+	if cfg.Tools == nil {
+		return errors.New("react: Tools is required")
+	}
+	if w == nil {
+		return errors.New("react: Writer is required")
+	}
+	if cfg.CallModel != nil && cfg.SensitiveFallback != nil {
+		return errors.New("react: CallModel owns fallback; do not also configure SensitiveFallback")
+	}
+	return nil
+}
+
+// resolveRunReasoning returns the reasoning for tool-capable rounds and the
+// reasoning for streamed final delivery.
+func resolveRunReasoning(cfg Config, streamsFinal bool) (loom.Reasoning, loom.Reasoning, error) {
 	reasoning := cfg.Reasoning
 	finalReasoning := reasoning
-	if finalWriter != nil {
+	if streamsFinal {
 		provider, modelName := loom.SplitModelName(cfg.Model.Name())
 		if _, err := loom.ResolveModelReasoning(provider, modelName, cfg.Model.Capabilities(), reasoning); err != nil {
-			return nil, err
+			return loom.Reasoning{}, loom.Reasoning{}, err
 		}
 		minimized, err := minimizeFinalReasoning(cfg.Model.Capabilities(), reasoning)
 		if err != nil {
-			return nil, fmt.Errorf("react: final reasoning: %w", err)
+			return loom.Reasoning{}, loom.Reasoning{}, fmt.Errorf("react: final reasoning: %w", err)
 		}
 		finalReasoning = minimized
-		if _, err := loom.ResolveModelReasoning(provider, modelName, cfg.Model.Capabilities(), finalReasoning); err != nil {
-			return nil, fmt.Errorf("react: final reasoning: %w", err)
+		if _, resolveModelReasoningErr := loom.ResolveModelReasoning(provider, modelName, cfg.Model.Capabilities(), finalReasoning); resolveModelReasoningErr != nil {
+			return loom.Reasoning{}, loom.Reasoning{}, fmt.Errorf("react: final reasoning: %w", resolveModelReasoningErr)
 		}
 	}
 	if reasoning.Mode == "" {
 		reasoning.Mode = loom.ReasoningModeEnabled
 	}
+	return reasoning, finalReasoning, nil
+}
 
+// runTools snapshots the registry metadata for one run and classifies free and
+// terminal tools, rejecting limits that could never take effect.
+func runTools(ctx context.Context, cfg Config, purpose string) ([]*loom.ToolInfo, map[string]bool, map[string]bool, error) {
 	allTools, err := cfg.Tools.InfoList(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%s: list tools: %w", purpose, err)
+		return nil, nil, nil, fmt.Errorf("%s: list tools: %w", purpose, err)
 	}
 	// Decorate this run's metadata snapshot, never mutate the shared registry.
 	for i, info := range allTools {
@@ -310,7 +409,7 @@ func run(ctx context.Context, w loom.Writer, finalWriter loom.TurnWriter, cfg Co
 	terminalTools := terminalToolNames(allTools)
 	for name := range terminalTools {
 		if _, set := cfg.ToolCallLimits[name]; set {
-			return nil, fmt.Errorf("%s: phase-ending tool %q cannot have a tool limit", purpose, name)
+			return nil, nil, nil, fmt.Errorf("%s: phase-ending tool %q cannot have a tool limit", purpose, name)
 		}
 	}
 	for _, info := range allTools {
@@ -321,303 +420,389 @@ func run(ctx context.Context, w loom.Writer, finalWriter loom.TurnWriter, cfg Co
 		// A free tool ignores business budgets by design; a per-tool limit
 		// on it would be silently ineffective, so the combination is invalid.
 		if _, set := cfg.ToolCallLimits[info.Name]; set && !terminalTools[info.Name] {
-			return nil, fmt.Errorf("%s: free tool %q cannot have a tool limit", purpose, info.Name)
+			return nil, nil, nil, fmt.Errorf("%s: free tool %q cannot have a tool limit", purpose, info.Name)
 		}
 	}
-	maxRefusals := cfg.MaxConsecutiveRefusals
-	if maxRefusals == 0 {
-		maxRefusals = defaultMaxConsecutiveRefusals
+	return allTools, freeTools, terminalTools, nil
+}
+
+// runStep performs one ReAct iteration. It reports done with the result when
+// the run is complete; otherwise the loop continues with the next step.
+func (r *runner) runStep(ctx context.Context, step uint64) (*Result, bool, error) {
+	state := snapshotState(step, r.msgs, r.allTools, r.totalUses, r.toolRounds, r.uses, r.toolPhaseEnded)
+	plan, err := r.planStep(ctx, step, state)
+	if err != nil {
+		return nil, true, err
 	}
-	// A registry that still offers a phase-ending tool must not be force-finalized
-	// by research exhaustion: the model is instructed to end the phase through that
-	// tool on its own, and a tool-free soft landing would bypass it.
-	hasPhaseEnd := len(terminalTools) > 0
-	var refusedInARow uint64
-	var toolPhaseEnded bool
-	var endedByTool string
-	var finalizationReason string
-	msgs := append([]loom.Message(nil), cfg.Messages...)
-	uses := make(map[string]uint64, len(cfg.ToolCallLimits))
-	var totalUses, toolRounds uint64
+	state.Messages = append([]loom.Message(nil), plan.Messages...)
 
-	for step := uint64(0); ; step++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		state := snapshotState(step, msgs, allTools, totalUses, toolRounds, uses, toolPhaseEnded)
-		plan := StepPlan{
-			Messages: append([]loom.Message(nil), msgs...),
-			Tools:    availableTools(allTools, cfg, totalUses, toolRounds, uses),
-		}
-		loopLimitReached := cfg.MaxSteps > 0 && step >= cfg.MaxSteps
-		deadlineNear := false
-		if deadline, ok := ctx.Deadline(); ok && cfg.SoftLandingReserve > 0 {
-			deadlineNear = time.Until(deadline) <= cfg.SoftLandingReserve
-		}
-		var finalPrompt string
-		switch {
-		case toolPhaseEnded || finalizationReason != "":
-			// The tool phase is over: every later request carries no tools, so its content is
-			// the answer by construction, and the phase cannot be reopened.
-			plan.IsFinalStep = true
-			plan.Tools = nil
-			plan.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceNone}
-			prompt := strings.TrimSpace(cfg.ToolPhaseEndedPrompt)
-			if prompt == "" {
-				prompt = defaultToolPhaseEndedPrompt
-			}
-			finalPrompt = prompt
-		case loopLimitReached || deadlineNear:
-			finalizationReason = "step_limit"
-			if deadlineNear {
-				finalizationReason = "deadline"
-			}
-			plan.IsFinalStep = true
-			plan.Tools = nil
-			plan.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceNone}
-			prompt := cfg.SoftLandingPrompt
-			if deadlineNear && strings.TrimSpace(cfg.DeadlineSoftLandingPrompt) != "" {
-				prompt = cfg.DeadlineSoftLandingPrompt
-			}
-			if finalWriter != nil && strings.TrimSpace(prompt) == "" {
-				prompt = defaultToolPhaseEndedPrompt
-			}
-			if prompt = strings.TrimSpace(prompt); prompt != "" {
-				finalPrompt = prompt
-			}
-		}
-		if finalWriter != nil && !plan.IsFinalStep && (len(allTools) == 0 || researchBudgetExhausted(allTools, plan.Tools) && !hasPhaseEnd) {
-			finalizationReason = "tool_budget"
-			if len(allTools) == 0 {
-				finalizationReason = "no_tools"
-			}
-			plan.IsFinalStep = true
-			plan.Tools = nil
-			plan.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceNone}
-			prompt := strings.TrimSpace(cfg.SoftLandingPrompt)
-			if len(allTools) == 0 {
-				prompt = strings.TrimSpace(cfg.ToolPhaseEndedPrompt)
-			}
-			if prompt == "" {
-				prompt = defaultToolPhaseEndedPrompt
-			}
-			finalPrompt = prompt
-		}
-		if finalWriter == nil && finalPrompt != "" {
-			plan.Messages = append(plan.Messages, loom.Message{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart(finalPrompt)}})
-		}
-		finalPlanned := plan.IsFinalStep
-		for _, policy := range cfg.StepPolicies {
-			if policy != nil {
-				if err := policy.PrepareStep(ctx, state, &plan); err != nil {
-					return nil, fmt.Errorf("%s: step %d policy: %w", purpose, step+1, err)
-				}
-			}
-		}
-		if plan.ToolChoice != nil && plan.ToolChoice.Mode == loom.ToolChoiceNone {
-			plan.Tools = nil
-		}
-		if finalWriter != nil && len(plan.Tools) == 0 {
-			plan.IsFinalStep = true
-		}
-		// Policies may transform context but cannot reopen a completed phase or
-		// leave tools attached to a round they designate as final.
-		if finalPlanned || plan.IsFinalStep {
-			plan.IsFinalStep = true
-			plan.Tools = nil
-			plan.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceNone}
-			if finalizationReason == "" {
-				finalizationReason = "policy"
-			}
-			if finalWriter != nil {
-				if finalPrompt == "" {
-					finalPrompt = strings.TrimSpace(cfg.ToolPhaseEndedPrompt)
-					if finalPrompt == "" {
-						finalPrompt = defaultToolPhaseEndedPrompt
-					}
-				}
-				plan.Messages = append(plan.Messages, loom.Message{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart(finalPrompt)}})
-			}
-		}
-		if len(plan.Tools) == 0 && plan.ToolChoice == nil {
-			plan.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceNone}
-		}
-		state.Messages = append([]loom.Message(nil), plan.Messages...)
+	response, err := r.callModel(ctx, step, state, plan)
+	if err != nil {
+		return nil, true, err
+	}
+	if plan.IsFinalStep {
+		result, finalErr := r.finalResult(step, plan, response)
+		return result, true, finalErr
+	}
+	if len(response.ToolCalls) == 0 {
+		return r.handleFinish(ctx, step, state, plan, response)
+	}
+	return r.handleToolCalls(ctx, step, state, plan, response)
+}
 
-		stepPurpose := fmt.Sprintf("%s.step_%d", purpose, step+1)
-		requestReasoning := reasoning
-		if plan.IsFinalStep && finalWriter != nil {
-			requestReasoning = finalReasoning
-		}
-		request := loom.ChatRequest{
-			Messages:   plan.Messages,
-			Tools:      plan.Tools,
-			ToolChoice: plan.ToolChoice,
-			Reasoning:  requestReasoning,
-			MaxTokens:  cfg.MaxTokens,
-		}
-		callCtx := ctx
-		if cfg.PrepareModelCallContext != nil {
-			callCtx, err = cfg.PrepareModelCallContext(ctx, ModelCallInfo{
-				Step: step, Purpose: stepPurpose, IsFinalStep: plan.IsFinalStep,
-				FinalizationReason: finalizationReason,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("%s: step %d model context: %w", purpose, step+1, err)
-			}
-			if callCtx == nil {
-				return nil, fmt.Errorf("%s: step %d model context is nil", purpose, step+1)
+// planStep builds the plan for the next model call, applies step policies and
+// settles whether the round is final.
+func (r *runner) planStep(ctx context.Context, step uint64, state State) (StepPlan, error) {
+	plan := StepPlan{
+		Messages:    append([]loom.Message(nil), r.msgs...),
+		Tools:       availableTools(r.allTools, r.cfg, r.totalUses, r.toolRounds, r.uses),
+		ToolChoice:  nil,
+		IsFinalStep: false,
+	}
+	finalPrompt := r.boundaryPrompt(ctx, step, &plan)
+	if r.finalWriter == nil && finalPrompt != "" {
+		plan.Messages = append(plan.Messages, systemMessage(finalPrompt))
+	}
+	finalPlanned := plan.IsFinalStep
+	for _, policy := range r.cfg.StepPolicies {
+		if policy != nil {
+			if prepareStepErr := policy.PrepareStep(ctx, state, &plan); prepareStepErr != nil {
+				return StepPlan{}, fmt.Errorf("%s: step %d policy: %w", r.purpose, step+1, prepareStepErr)
 			}
 		}
-		var response *loom.ChatResponse
-		if plan.IsFinalStep && finalWriter != nil {
-			response, err = loom.StreamLLMToFinalAnswer(callCtx, finalWriter, stepPurpose, cfg.Model, request)
-		} else if cfg.CallModel != nil {
-			response, err = cfg.CallModel(callCtx, w, state, stepPurpose, cfg.Model, request)
-		} else {
-			response, err = streamWithSensitiveFallback(callCtx, w, stepPurpose, cfg.Model, request, cfg.SensitiveFallback)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%s: step %d model: %w", purpose, step+1, err)
-		}
-		if response == nil {
-			return nil, fmt.Errorf("%s: model returned nil response", purpose)
-		}
-		if err := validateFinishReason(response.FinishReason); err != nil {
-			return nil, fmt.Errorf("%s: step %d: %w", purpose, step+1, err)
-		}
-		if plan.IsFinalStep {
-			// A final phase has no tools to call: a tool call here is not executed, and the
-			// caller decides whether to ask for the answer again.
-			if len(response.ToolCalls) > 0 {
-				return nil, fmt.Errorf("%s: step %d: %w", purpose, step+1, ErrToolCallInFinalPhase)
-			}
-			return &Result{
-				FinalContent:         response.Content,
-				FinalAnswerCommitted: finalWriter != nil,
-				FinalizationReason:   finalizationReason,
-				Messages:             appendResponse(plan.Messages, response),
-				SoftLanded:           (finalWriter == nil && !toolPhaseEnded) || finalizationReason == "step_limit" || finalizationReason == "deadline" || finalizationReason == "tool_budget",
-				Steps:                step + 1,
-				ToolPhaseEnded:       true,
-				EndedByTool:          endedByTool,
-			}, nil
-		}
+	}
+	if plan.ToolChoice != nil && plan.ToolChoice.Mode == loom.ToolChoiceNone {
+		plan.Tools = nil
+	}
+	if r.finalWriter != nil && len(plan.Tools) == 0 {
+		plan.IsFinalStep = true
+	}
+	// Policies may transform context but cannot reopen a completed phase or
+	// leave tools attached to a round they designate as final.
+	if finalPlanned || plan.IsFinalStep {
+		r.sealFinalPlan(&plan, finalPrompt)
+	}
+	if len(plan.Tools) == 0 && plan.ToolChoice == nil {
+		plan.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceNone, Name: ""}
+	}
+	return plan, nil
+}
 
-		if len(response.ToolCalls) == 0 {
-			continued := false
-			for _, policy := range cfg.FinishPolicies {
-				if policy == nil {
-					continue
-				}
-				decision, err := policy.BeforeFinish(ctx, state, response)
-				if err != nil {
-					return nil, fmt.Errorf("%s: step %d finish policy: %w", purpose, step+1, err)
-				}
-				if decision.Continue {
-					msgs = appendResponse(plan.Messages, response)
-					if instruction := strings.TrimSpace(decision.Instruction); instruction != "" {
-						msgs = append(msgs, loom.Message{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart(instruction)}})
-					}
-					continued = true
-					break
-				}
-			}
-			if continued {
-				continue
-			}
-			if finalWriter != nil {
-				if response.FinishReason != loom.FinishReasonStop {
-					return nil, fmt.Errorf("%s: natural finish requires a normal stop, got %q", purpose, response.FinishReason)
-				}
-				if strings.TrimSpace(response.Content) == "" {
-					return nil, loom.ErrEmptyFinalAnswer
-				}
-				msgs = appendResponse(plan.Messages, response)
-				msgs = append(msgs, loom.Message{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart("The preceding answer is an undelivered draft. The next response is the final answer for the user.")}})
-				finalizationReason = "natural_finish"
-				continue
-			}
-			return &Result{FinalContent: response.Content, Messages: appendResponse(plan.Messages, response), Steps: step + 1}, nil
+// boundaryPrompt closes the tool phase on plan when the run has reached one of
+// its boundaries, and returns the prompt that announces the final round.
+func (r *runner) boundaryPrompt(ctx context.Context, step uint64, plan *StepPlan) string {
+	loopLimitReached := r.cfg.MaxSteps > 0 && step >= r.cfg.MaxSteps
+	deadlineNear := false
+	if deadline, ok := ctx.Deadline(); ok && r.cfg.SoftLandingReserve > 0 {
+		deadlineNear = time.Until(deadline) <= r.cfg.SoftLandingReserve
+	}
+	var finalPrompt string
+	switch {
+	case r.toolPhaseEnded || r.finalizationReason != "":
+		// The tool phase is over: every later request carries no tools, so its content is
+		// the answer by construction, and the phase cannot be reopened.
+		closeToolPhase(plan)
+		finalPrompt = r.toolPhaseEndedPrompt()
+	case loopLimitReached || deadlineNear:
+		r.finalizationReason = "step_limit"
+		if deadlineNear {
+			r.finalizationReason = "deadline"
 		}
+		closeToolPhase(plan)
+		finalPrompt = r.softLandingPrompt(deadlineNear)
+	}
+	if r.finalWriter != nil && !plan.IsFinalStep && (len(r.allTools) == 0 || researchBudgetExhausted(r.allTools, plan.Tools) && !r.hasPhaseEnd) {
+		finalPrompt = r.budgetBoundary(plan)
+	}
+	return finalPrompt
+}
 
-		results := make([]loom.ToolExecResult, 0, len(response.ToolCalls))
-		executed, lastRefusal := false, ""
-		if reason := mixedTerminalBatch(response.ToolCalls, terminalTools); reason != "" {
-			lastRefusal = "terminal_tool_not_alone"
-			// Nothing in this batch runs; every call still gets a result, because the next
-			// request is invalid without one per call id.
-			for _, call := range response.ToolCalls {
-				result, err := rejectToolCall(ctx, w, call, "terminal_tool_not_alone", reason)
-				if err != nil {
-					return nil, fmt.Errorf("%s: step %d reject batch: %w", purpose, step+1, err)
-				}
-				results = append(results, result)
-			}
-		} else {
-			previousUses := totalUses
-			results, executed, lastRefusal, err = executeStepTools(ctx, w, state, cfg, plan.Tools, response.ToolCalls, &totalUses, uses, freeTools, terminalTools)
-			if totalUses > previousUses {
-				toolRounds++
-			}
-			if err != nil {
-				return nil, fmt.Errorf("%s: step %d tools: %w", purpose, step+1, err)
-			}
-			for _, result := range results {
-				if result.Err == nil && terminalTools[result.Call.Name] {
-					toolPhaseEnded = true
-					endedByTool = result.Call.Name
-					finalizationReason = "terminal_tool"
-				}
-			}
-		}
-		promptResults := results
-		if cfg.TransformToolResults != nil {
-			promptResults = cfg.TransformToolResults(append([]loom.ToolExecResult(nil), results...))
-		}
-		msgs = loom.AppendAssistantTurn(plan.Messages, response, promptResults)
+func (r *runner) softLandingPrompt(deadlineNear bool) string {
+	prompt := r.cfg.SoftLandingPrompt
+	if deadlineNear && strings.TrimSpace(r.cfg.DeadlineSoftLandingPrompt) != "" {
+		prompt = r.cfg.DeadlineSoftLandingPrompt
+	}
+	if r.finalWriter != nil && strings.TrimSpace(prompt) == "" {
+		prompt = defaultToolPhaseEndedPrompt
+	}
+	return strings.TrimSpace(prompt)
+}
 
-		state = snapshotState(step, msgs, allTools, totalUses, toolRounds, uses, toolPhaseEnded)
-		for _, policy := range cfg.AfterToolsPolicies {
-			if policy == nil {
-				continue
-			}
-			decision, err := policy.AfterTools(ctx, w, state, results)
-			if err != nil {
-				return nil, fmt.Errorf("%s: step %d after-tools policy: %w", purpose, step+1, err)
-			}
-			if decision.Messages != nil {
-				msgs = decision.Messages
-				state.Messages = msgs
-			}
-			if decision.Stop {
-				if finalWriter != nil {
-					if decision.FinalContent != "" {
-						msgs = append(msgs, loom.Message{Role: loom.RoleAssistant, Parts: []loom.ContentPart{loom.TextPart(decision.FinalContent)}})
-					}
-					if finalizationReason == "" {
-						finalizationReason = "policy"
-					}
-					break
-				}
-				return &Result{FinalContent: decision.FinalContent, Messages: msgs, Steps: step + 1}, nil
-			}
+func (r *runner) budgetBoundary(plan *StepPlan) string {
+	r.finalizationReason = "tool_budget"
+	if len(r.allTools) == 0 {
+		r.finalizationReason = "no_tools"
+	}
+	closeToolPhase(plan)
+	prompt := strings.TrimSpace(r.cfg.SoftLandingPrompt)
+	if len(r.allTools) == 0 {
+		prompt = strings.TrimSpace(r.cfg.ToolPhaseEndedPrompt)
+	}
+	if prompt == "" {
+		prompt = defaultToolPhaseEndedPrompt
+	}
+	return prompt
+}
+
+func (r *runner) toolPhaseEndedPrompt() string {
+	prompt := strings.TrimSpace(r.cfg.ToolPhaseEndedPrompt)
+	if prompt == "" {
+		prompt = defaultToolPhaseEndedPrompt
+	}
+	return prompt
+}
+
+func (r *runner) sealFinalPlan(plan *StepPlan, finalPrompt string) {
+	closeToolPhase(plan)
+	if r.finalizationReason == "" {
+		r.finalizationReason = "policy"
+	}
+	if r.finalWriter == nil {
+		return
+	}
+	if finalPrompt == "" {
+		finalPrompt = r.toolPhaseEndedPrompt()
+	}
+	plan.Messages = append(plan.Messages, systemMessage(finalPrompt))
+}
+
+// callModel sends the planned request through final delivery, the host caller
+// or the default streamed call, and validates the response.
+func (r *runner) callModel(ctx context.Context, step uint64, state State, plan StepPlan) (*loom.ChatResponse, error) {
+	stepPurpose := fmt.Sprintf("%s.step_%d", r.purpose, step+1)
+	requestReasoning := r.reasoning
+	if plan.IsFinalStep && r.finalWriter != nil {
+		requestReasoning = r.finalReasoning
+	}
+	request := loom.ChatRequest{
+		Messages:         plan.Messages,
+		Tools:            plan.Tools,
+		ToolChoice:       plan.ToolChoice,
+		Reasoning:        requestReasoning,
+		MaxTokens:        r.cfg.MaxTokens,
+		Temperature:      nil,
+		TopP:             nil,
+		Stop:             nil,
+		ResponseFormat:   "",
+		StructuredOutput: nil,
+	}
+	callCtx, err := r.modelCallContext(ctx, step, stepPurpose, plan.IsFinalStep)
+	if err != nil {
+		return nil, err
+	}
+	var response *loom.ChatResponse
+	switch {
+	case plan.IsFinalStep && r.finalWriter != nil:
+		response, err = loom.StreamLLMToFinalAnswer(callCtx, r.finalWriter, stepPurpose, r.cfg.Model, request)
+	case r.cfg.CallModel != nil:
+		response, err = r.cfg.CallModel(callCtx, r.w, state, stepPurpose, r.cfg.Model, request)
+	default:
+		response, err = streamWithSensitiveFallback(callCtx, r.w, stepPurpose, r.cfg.Model, request, r.cfg.SensitiveFallback)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: step %d model: %w", r.purpose, step+1, err)
+	}
+	if response == nil {
+		return nil, fmt.Errorf("%s: model returned nil response", r.purpose)
+	}
+	if validateFinishReasonErr := validateFinishReason(response.FinishReason); validateFinishReasonErr != nil {
+		return nil, fmt.Errorf("%s: step %d: %w", r.purpose, step+1, validateFinishReasonErr)
+	}
+	return response, nil
+}
+
+func (r *runner) modelCallContext(ctx context.Context, step uint64, stepPurpose string, isFinalStep bool) (context.Context, error) {
+	if r.cfg.PrepareModelCallContext == nil {
+		return ctx, nil
+	}
+	callCtx, err := r.cfg.PrepareModelCallContext(ctx, ModelCallInfo{
+		Step: step, Purpose: stepPurpose, IsFinalStep: isFinalStep,
+		FinalizationReason: r.finalizationReason,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: step %d model context: %w", r.purpose, step+1, err)
+	}
+	if callCtx == nil {
+		return nil, fmt.Errorf("%s: step %d model context is nil", r.purpose, step+1)
+	}
+	return callCtx, nil
+}
+
+func (r *runner) finalResult(step uint64, plan StepPlan, response *loom.ChatResponse) (*Result, error) {
+	// A final phase has no tools to call: a tool call here is not executed, and the
+	// caller decides whether to ask for the answer again.
+	if len(response.ToolCalls) > 0 {
+		return nil, fmt.Errorf("%s: step %d: %w", r.purpose, step+1, ErrToolCallInFinalPhase)
+	}
+	return &Result{
+		FinalContent:         response.Content,
+		FinalAnswerCommitted: r.finalWriter != nil,
+		FinalizationReason:   r.finalizationReason,
+		Messages:             appendResponse(plan.Messages, response),
+		SoftLanded:           (r.finalWriter == nil && !r.toolPhaseEnded) || r.finalizationReason == "step_limit" || r.finalizationReason == "deadline" || r.finalizationReason == "tool_budget",
+		Steps:                step + 1,
+		ToolPhaseEnded:       true,
+		EndedByTool:          r.endedByTool,
+	}, nil
+}
+
+// handleFinish runs finish policies for a response without tool calls and
+// either continues the loop or completes the run.
+func (r *runner) handleFinish(ctx context.Context, step uint64, state State, plan StepPlan, response *loom.ChatResponse) (*Result, bool, error) {
+	continued, err := r.applyFinishPolicies(ctx, step, state, plan, response)
+	if err != nil {
+		return nil, true, err
+	}
+	if continued {
+		return nil, false, nil
+	}
+	if r.finalWriter != nil {
+		if response.FinishReason != loom.FinishReasonStop {
+			return nil, true, fmt.Errorf("%s: natural finish requires a normal stop, got %q", r.purpose, response.FinishReason)
 		}
-		// A batch that ran nothing is not progress: the model may be asking for tools it cannot
-		// have, or bundling the terminal tool with others, and the loop this framework added
-		// would otherwise spin until MaxSteps, which is unlimited when the caller sets none.
-		if finalWriter != nil && finalizationReason != "" {
+		if strings.TrimSpace(response.Content) == "" {
+			return nil, true, loom.ErrEmptyFinalAnswer
+		}
+		r.msgs = appendResponse(plan.Messages, response)
+		r.msgs = append(r.msgs, systemMessage("The preceding answer is an undelivered draft. The next response is the final answer for the user."))
+		r.finalizationReason = "natural_finish"
+		return nil, false, nil
+	}
+	return &Result{FinalContent: response.Content, Messages: appendResponse(plan.Messages, response), Steps: step + 1, FinalAnswerCommitted: false, FinalizationReason: "", SoftLanded: false, ToolPhaseEnded: false, EndedByTool: ""}, true, nil
+}
+
+// applyFinishPolicies reports whether a finish policy rejected the finish, in
+// which case the loop continues with the policy's instruction.
+func (r *runner) applyFinishPolicies(ctx context.Context, step uint64, state State, plan StepPlan, response *loom.ChatResponse) (bool, error) {
+	for _, policy := range r.cfg.FinishPolicies {
+		if policy == nil {
 			continue
 		}
-		if executed {
-			refusedInARow = 0
-			continue
+		decision, beforeFinishErr := policy.BeforeFinish(ctx, state, response)
+		if beforeFinishErr != nil {
+			return false, fmt.Errorf("%s: step %d finish policy: %w", r.purpose, step+1, beforeFinishErr)
 		}
-		refusedInARow++
-		if refusedInARow >= maxRefusals {
-			return nil, fmt.Errorf("%s: step %d: %w", purpose, step+1, &RefusedBatchesError{Refusals: refusedInARow, Reason: lastRefusal})
+		if decision.Continue {
+			r.msgs = appendResponse(plan.Messages, response)
+			if instruction := strings.TrimSpace(decision.Instruction); instruction != "" {
+				r.msgs = append(r.msgs, systemMessage(instruction))
+			}
+			return true, nil
 		}
 	}
+	return false, nil
+}
+
+// handleToolCalls executes or refuses the requested batch, runs after-tools
+// policies and bounds consecutive refused batches.
+func (r *runner) handleToolCalls(ctx context.Context, step uint64, state State, plan StepPlan, response *loom.ChatResponse) (*Result, bool, error) {
+	results, executed, lastRefusal, err := r.runBatch(ctx, step, state, plan, response.ToolCalls)
+	if err != nil {
+		return nil, true, err
+	}
+	promptResults := results
+	if r.cfg.TransformToolResults != nil {
+		promptResults = r.cfg.TransformToolResults(append([]loom.ToolExecResult(nil), results...))
+	}
+	r.msgs = loom.AppendAssistantTurn(plan.Messages, response, promptResults)
+
+	afterState := snapshotState(step, r.msgs, r.allTools, r.totalUses, r.toolRounds, r.uses, r.toolPhaseEnded)
+	result, done, err := r.applyAfterToolsPolicies(ctx, step, afterState, results)
+	if err != nil || done {
+		return result, true, err
+	}
+	// A batch that ran nothing is not progress: the model may be asking for tools it cannot
+	// have, or bundling the terminal tool with others, and the loop this framework added
+	// would otherwise spin until MaxSteps, which is unlimited when the caller sets none.
+	if r.finalWriter != nil && r.finalizationReason != "" {
+		return nil, false, nil
+	}
+	if executed {
+		r.refusedInARow = 0
+		return nil, false, nil
+	}
+	r.refusedInARow++
+	if r.refusedInARow >= r.maxRefusals {
+		return nil, true, fmt.Errorf("%s: step %d: %w", r.purpose, step+1, &RefusedBatchesError{Refusals: r.refusedInARow, Reason: lastRefusal})
+	}
+	return nil, false, nil
+}
+
+// runBatch refuses a batch that mixes a terminal tool with other calls, and
+// otherwise executes it within the run's budgets.
+func (r *runner) runBatch(ctx context.Context, step uint64, state State, plan StepPlan, calls []loom.ToolCall) ([]loom.ToolExecResult, bool, string, error) {
+	if reason := mixedTerminalBatch(calls, r.terminalTools); reason != "" {
+		// Nothing in this batch runs; every call still gets a result, because the next
+		// request is invalid without one per call id.
+		results := make([]loom.ToolExecResult, 0, len(calls))
+		for _, call := range calls {
+			result, rejectToolCallErr := rejectToolCall(ctx, r.w, call, "terminal_tool_not_alone", reason)
+			if rejectToolCallErr != nil {
+				return nil, false, "", fmt.Errorf("%s: step %d reject batch: %w", r.purpose, step+1, rejectToolCallErr)
+			}
+			results = append(results, result)
+		}
+		return results, false, "terminal_tool_not_alone", nil
+	}
+	previousUses := r.totalUses
+	results, executed, lastRefusal, err := executeStepTools(ctx, r.w, state, r.cfg, plan.Tools, calls, &r.totalUses, r.uses, r.freeTools, r.terminalTools)
+	if r.totalUses > previousUses {
+		r.toolRounds++
+	}
+	if err != nil {
+		return nil, false, "", fmt.Errorf("%s: step %d tools: %w", r.purpose, step+1, err)
+	}
+	for _, result := range results {
+		if result.Err == nil && r.terminalTools[result.Call.Name] {
+			r.toolPhaseEnded = true
+			r.endedByTool = result.Call.Name
+			r.finalizationReason = "terminal_tool"
+		}
+	}
+	return results, executed, lastRefusal, nil
+}
+
+// applyAfterToolsPolicies runs after-tools policies in order. It reports done
+// with the result when a policy stops a run that does not stream its answer.
+func (r *runner) applyAfterToolsPolicies(ctx context.Context, step uint64, state State, results []loom.ToolExecResult) (*Result, bool, error) {
+	for _, policy := range r.cfg.AfterToolsPolicies {
+		if policy == nil {
+			continue
+		}
+		decision, afterToolsErr := policy.AfterTools(ctx, r.w, state, results)
+		if afterToolsErr != nil {
+			return nil, true, fmt.Errorf("%s: step %d after-tools policy: %w", r.purpose, step+1, afterToolsErr)
+		}
+		if decision.Messages != nil {
+			r.msgs = decision.Messages
+			state.Messages = r.msgs
+		}
+		if !decision.Stop {
+			continue
+		}
+		if r.finalWriter == nil {
+			return &Result{FinalContent: decision.FinalContent, Messages: r.msgs, Steps: step + 1, FinalAnswerCommitted: false, FinalizationReason: "", SoftLanded: false, ToolPhaseEnded: false, EndedByTool: ""}, true, nil
+		}
+		if decision.FinalContent != "" {
+			r.msgs = append(r.msgs, loom.Message{Role: loom.RoleAssistant, Parts: []loom.ContentPart{loom.TextPart(decision.FinalContent)}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""})
+		}
+		if r.finalizationReason == "" {
+			r.finalizationReason = "policy"
+		}
+		return nil, false, nil
+	}
+	return nil, false, nil
+}
+
+// closeToolPhase makes plan a tool-free final round.
+func closeToolPhase(plan *StepPlan) {
+	plan.IsFinalStep = true
+	plan.Tools = nil
+	plan.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceNone, Name: ""}
+}
+
+func systemMessage(text string) loom.Message {
+	return loom.Message{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart(text)}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}
 }
 
 // A signal-only registry still gets a tool-capable round. Only exhausted
@@ -651,19 +836,7 @@ func streamWithSensitiveFallback(
 ) (*loom.ChatResponse, error) {
 	response, err := loom.StreamLLMToStep(ctx, w, purpose, primary, request)
 	if err != nil {
-		if !isSensitiveModelError(err) || fallback == nil || fallback.Model == nil {
-			return nil, err
-		}
-		if sameConfiguredModelID(fallback) {
-			if noteErr := writeFallbackNote(ctx, w, fallback, primary, purpose, sensitiveErrorClass(err), true); noteErr != nil {
-				return nil, noteErr
-			}
-			return nil, err
-		}
-		if noteErr := writeFallbackNote(ctx, w, fallback, primary, purpose, sensitiveErrorClass(err), false); noteErr != nil {
-			return nil, noteErr
-		}
-		return loom.StreamLLMToStep(ctx, w, purpose+".sensitive_fallback", fallback.Model, request)
+		return fallbackAfterSensitiveError(ctx, w, purpose, primary, request, fallback, err)
 	}
 	if response == nil || response.FinishReason != loom.FinishReasonContentFilter || fallback == nil || fallback.Model == nil {
 		return response, nil
@@ -675,6 +848,33 @@ func streamWithSensitiveFallback(
 		return response, nil
 	}
 	if noteErr := writeFallbackNote(ctx, w, fallback, primary, purpose, "content_filter", false); noteErr != nil {
+		return nil, noteErr
+	}
+	return loom.StreamLLMToStep(ctx, w, purpose+".sensitive_fallback", fallback.Model, request)
+}
+
+// fallbackAfterSensitiveError retries a failed primary call on the fallback
+// model when the error is a sensitive-content rejection, and returns streamErr
+// otherwise.
+func fallbackAfterSensitiveError(
+	ctx context.Context,
+	w loom.Writer,
+	purpose string,
+	primary loom.ChatModel,
+	request loom.ChatRequest,
+	fallback *SensitiveFallbackConfig,
+	streamErr error,
+) (*loom.ChatResponse, error) {
+	if !isSensitiveModelError(streamErr) || fallback == nil || fallback.Model == nil {
+		return nil, streamErr
+	}
+	if sameConfiguredModelID(fallback) {
+		if noteErr := writeFallbackNote(ctx, w, fallback, primary, purpose, sensitiveErrorClass(streamErr), true); noteErr != nil {
+			return nil, noteErr
+		}
+		return nil, streamErr
+	}
+	if noteErr := writeFallbackNote(ctx, w, fallback, primary, purpose, sensitiveErrorClass(streamErr), false); noteErr != nil {
 		return nil, noteErr
 	}
 	return loom.StreamLLMToStep(ctx, w, purpose+".sensitive_fallback", fallback.Model, request)
@@ -847,10 +1047,10 @@ func rejectToolCall(ctx context.Context, w loom.Writer, call loom.ToolCall, code
 	if writeErr := w.WriteToolCall(ctx, call.Name, call); writeErr != nil {
 		return loom.ToolExecResult{}, writeErr
 	}
-	if writeErr := w.WriteToolResult(ctx, call.Name, loom.ToolResult{CallID: call.ID, ToolName: call.Name, Err: &loom.ItemError{Code: code, Message: reason, Detail: reason}}); writeErr != nil {
+	if writeErr := w.WriteToolResult(ctx, call.Name, loom.ToolResult{CallID: call.ID, ToolName: call.Name, Err: &loom.ItemError{Code: code, Message: reason, Detail: reason, Public: ""}, Output: ""}); writeErr != nil {
 		return loom.ToolExecResult{}, writeErr
 	}
-	return loom.ToolExecResult{Call: call, Err: err}, nil
+	return loom.ToolExecResult{Call: call, Err: err, Output: ""}, nil
 }
 
 func appendResponse(messages []loom.Message, response *loom.ChatResponse) []loom.Message {
@@ -866,6 +1066,8 @@ func appendResponse(messages []loom.Message, response *loom.ChatResponse) []loom
 		// they belong to, which is why they travel with the message.
 		ReasoningDetails: response.ReasoningDetails,
 		ToolCalls:        response.ToolCalls,
+		Name:             "",
+		ToolCallID:       "",
 	})
 }
 

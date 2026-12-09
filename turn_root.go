@@ -3,6 +3,8 @@ package loom
 import (
 	"context"
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -66,12 +68,23 @@ func (t *turnRoot) writeFinalAnswer(
 	path := formatChildPath(t.path, ItemKindFinalAnswer, idx)
 	now := time.Now()
 	item := Item{
-		Kind:      ItemKindFinalAnswer,
-		Index:     idx,
-		Path:      path,
-		Status:    ItemStatusInProgress, // streaming starts here; the one-shot path overwrites it below
-		StartedAt: now,
-		UpdatedAt: now,
+		Kind:           ItemKindFinalAnswer,
+		Index:          idx,
+		Path:           path,
+		Status:         ItemStatusInProgress, // streaming starts here; the one-shot path overwrites it below
+		StartedAt:      now,
+		UpdatedAt:      now,
+		Text:           "",
+		MessageSource:  "",
+		MessagePurpose: "",
+		Label:          "",
+		ToolName:       "",
+		ToolCallID:     "",
+		Arguments:      "",
+		Output:         "",
+		Error:          nil,
+		Children:       nil,
+		Usage:          Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
 	}
 	if !streaming {
 		item.Text = text
@@ -96,7 +109,7 @@ func (t *turnRoot) writeFinalAnswer(
 	// Streaming: run the closure, then commit or release under the lock. A panic is a failure
 	// like any other: it must not leave the commit claimed and the item in progress, so the state
 	// is settled before the panic continues to the caller.
-	stream := &itemTextStream{state: t.state, itemPath: path}
+	stream := &itemTextStream{state: t.state, itemPath: path, core: streamCore{mu: sync.Mutex{}, accumText: strings.Builder{}, finalText: nil}}
 	fnErr := t.runStreamingFinalAnswer(ctx, selfIdx, stream, fn)
 	snapshot := t.finalizeStreamItem(selfIdx, stream.core.finalize(), fnErr)
 
@@ -124,7 +137,7 @@ func (t *turnRoot) runStreamingFinalAnswer(
 	selfIdx int,
 	stream *itemTextStream,
 	fn func(FinalAnswerStream) error,
-) (err error) {
+) error {
 	defer func() {
 		recovered := recover()
 		if recovered == nil {

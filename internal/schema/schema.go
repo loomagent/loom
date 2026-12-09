@@ -21,7 +21,7 @@ import (
 // Decoding rejects keywords outside this set rather than dropping them, so a
 // schema that carries something Loom cannot enforce fails loudly instead of
 // validating as if the constraint were absent.
-type Schema struct {
+type Schema struct { //nolint:recvcheck // MarshalJSON keeps a value receiver so Schema values, not only pointers, marshal through it
 	// external is a caller-validated schema transported without interpreting keywords.
 	external jsontext.Value
 
@@ -118,7 +118,7 @@ func External(data jsontext.Value) (*Schema, error) {
 	if object == nil {
 		return nil, fmt.Errorf("external schema must be a JSON object")
 	}
-	return &Schema{external: append(jsontext.Value(nil), data...)}, nil
+	return &Schema{external: append(jsontext.Value(nil), data...), ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, nil
 }
 
 // IsExternal identifies schemas whose semantic validation belongs to the host.

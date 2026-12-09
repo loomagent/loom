@@ -24,7 +24,7 @@ var ErrInvalidRequestHeaders = errors.New("loom: invalid request headers")
 // construction configuration, but must not mutate it concurrently with New/Build.
 func SnapshotRequestHeaders(headers map[string]string) (map[string]string, error) {
 	if len(headers) == 0 {
-		return nil, nil
+		return nil, nil //nolint:nilnil // documented: no extra headers snapshot to nil
 	}
 	normalized := make(map[string]string, len(headers))
 	for _, key := range slices.Sorted(maps.Keys(headers)) {

@@ -80,7 +80,7 @@ func New(cfg Config) (*Model, error) {
 	// Capabilities come from the caller or modelfactory; no model default is hardcoded
 	// here. Building the model without them leaves every capability undeclared, so each
 	// check passes requests through.
-	capabilities := loom.ModelCapabilities{}
+	capabilities := loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
 	if cfg.Capabilities != nil {
 		capabilities = cfg.Capabilities.Clone()
 	}
@@ -129,7 +129,7 @@ func (m *Model) chatRaw(ctx context.Context, orReq openai.ChatCompletionNewParam
 	if err != nil {
 		return nil, fmt.Errorf("loom/zhipuai: chat: %w", normalizeError(err))
 	}
-	response, err := wire.Response(out)
+	response, err := wire().Response(out)
 	if err != nil {
 		return nil, fmt.Errorf("loom/zhipuai: chat: %w", err)
 	}
@@ -145,42 +145,45 @@ func (m *Model) Stream(ctx context.Context, req loom.ChatRequest) (loom.Stream, 
 		return nil, err
 	}
 	if len(orReq.Tools) > 0 {
-		extra, err := translateReasoningFromRequest(m.capabilities, req.Reasoning)
-		if err != nil {
-			return nil, err
+		extra, translateReasoningFromRequestErr := translateReasoningFromRequest(m.capabilities, req.Reasoning)
+		if translateReasoningFromRequestErr != nil {
+			return nil, translateReasoningFromRequestErr
 		}
 		extra["tool_stream"] = true
 		orReq.SetExtraFields(extra)
 	}
 	return loom.StreamWithRetry(ctx, classifier{}, m.retryCfg, func(streamCtx context.Context) (loom.Stream, error) {
-		return wire.Stream(m.client.Chat.Completions.NewStreaming(streamCtx, orReq)), nil
+		return wire().Stream(m.client.Chat.Completions.NewStreaming(streamCtx, orReq)), nil
 	})
 }
 
 // wire is what this provider does differently when a response is read back: this endpoint
 // uses its own finish reasons, refuses some of them outright, and reports its own error type,
 // which the classifier reads.
-var wire = openaicompat.Provider{
-	FinishReason:   translateFinishReason,
-	CheckFinish:    finishError,
-	NormalizeError: normalizeError,
-	ReasoningField: openaicompat.ReasoningContentField,
+func wire() openaicompat.Provider {
+	return openaicompat.Provider{
+		FinishReason:          translateFinishReason,
+		CheckFinish:           finishError,
+		NormalizeError:        normalizeError,
+		ReasoningField:        openaicompat.ReasoningContentField,
+		Reasoning:             nil,
+		ReasoningDetailsField: "",
+	}
 }
 
 // buildRequest translates a loom.ChatRequest into the go-openai request structure.
 func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewParams, err error) {
 	defer func() { err = loom.LocalRequestError(err) }()
-	if err := loom.ValidateChatRequest(req); err != nil {
-		return openai.ChatCompletionNewParams{}, err
+	if validateChatRequestErr := loom.ValidateChatRequest(req); validateChatRequestErr != nil {
+		return openai.ChatCompletionNewParams{}, validateChatRequestErr
 	}
-	messages, err := wire.Messages(req.Messages)
+	messages, err := wire().Messages(req.Messages)
 	if err != nil {
 		return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/zhipuai: translate messages: %w", err)
 	}
-	out := openai.ChatCompletionNewParams{
-		Model:    m.name,
-		Messages: messages,
-	}
+	var out openai.ChatCompletionNewParams
+	out.Model = m.name
+	out.Messages = messages
 	if req.Temperature != nil {
 		out.Temperature = param.NewOpt(*req.Temperature)
 	}
@@ -197,8 +200,8 @@ func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewPa
 		out.Stop.OfStringArray = req.Stop
 	}
 
-	if err := loom.CheckRequestAgainstCapabilities(m.capabilities, req); err != nil {
-		return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/zhipuai: %w", err)
+	if checkRequestAgainstCapabilitiesErr := loom.CheckRequestAgainstCapabilities(m.capabilities, req); checkRequestAgainstCapabilitiesErr != nil {
+		return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/zhipuai: %w", checkRequestAgainstCapabilitiesErr)
 	}
 	resolved, err := loom.ResolveModelReasoning("zhipuai", m.name, m.capabilities, req.Reasoning)
 	if err != nil {
@@ -212,42 +215,8 @@ func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewPa
 		out.SetExtraFields(reasoning)
 	}
 
-	if req.StructuredOutput != nil {
-		switch req.StructuredOutput.Mode {
-		case loom.StructuredOutputJSONSchema:
-			if req.StructuredOutput.Schema == nil {
-				return out, fmt.Errorf("loom/zhipuai: json_schema structured output has no schema")
-			}
-			out.ResponseFormat.OfJSONSchema = &shared.ResponseFormatJSONSchemaParam{
-				JSONSchema: shared.ResponseFormatJSONSchemaJSONSchemaParam{
-					Name:        loom.NormalizeStructuredOutputName(req.StructuredOutput.Name),
-					Description: param.NewOpt(req.StructuredOutput.Description),
-					Schema:      req.StructuredOutput.Schema,
-					Strict:      param.NewOpt(true),
-				},
-			}
-		case loom.StructuredOutputJSONObject:
-			out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{}
-		case loom.StructuredOutputUnsupported:
-			// send nothing
-		case loom.StructuredOutputNone:
-			// The request side forbids none, which is reserved for capability declarations;
-			// CheckRequestAgainstCapabilities already rejects it earlier
-			return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/zhipuai: StructuredOutput.Mode may not be %q", req.StructuredOutput.Mode)
-		default:
-			return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/zhipuai: unknown structured output mode %q", req.StructuredOutput.Mode)
-		}
-	} else {
-		switch req.ResponseFormat {
-		case loom.ResponseFormatJSONObject:
-			out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{}
-		case loom.ResponseFormatText:
-			out.ResponseFormat.OfText = &shared.ResponseFormatTextParam{}
-		case loom.ResponseFormatDefault:
-			// send nothing
-		default:
-			return out, fmt.Errorf("unknown response format %q", req.ResponseFormat)
-		}
+	if responseFormatErr := applyResponseFormat(&out, req); responseFormatErr != nil {
+		return out, responseFormatErr
 	}
 
 	tools, err := openaicompat.Tools(req.Tools)
@@ -259,9 +228,53 @@ func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewPa
 		if req.ToolChoice.Mode != loom.ToolChoiceAuto {
 			return out, fmt.Errorf("%w: zhipuai tool_choice only supports auto", loom.ErrUnsupportedCapability)
 		}
-		out.ToolChoice = openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: param.NewOpt("auto")}
+		out.ToolChoice = openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: param.NewOpt("auto"), OfAllowedTools: nil, OfFunctionToolChoice: nil, OfCustomToolChoice: nil}
 	}
 	return out, nil
+}
+
+// applyResponseFormat sets the response format the structured output or the
+// plain response format asks for.
+func applyResponseFormat(out *openai.ChatCompletionNewParams, req loom.ChatRequest) error {
+	if req.StructuredOutput == nil {
+		switch req.ResponseFormat {
+		case loom.ResponseFormatJSONObject:
+			out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{Type: ""}
+		case loom.ResponseFormatText:
+			out.ResponseFormat.OfText = &shared.ResponseFormatTextParam{Type: ""}
+		case loom.ResponseFormatDefault:
+			// send nothing
+		default:
+			return fmt.Errorf("unknown response format %q", req.ResponseFormat)
+		}
+		return nil
+	}
+	switch req.StructuredOutput.Mode {
+	case loom.StructuredOutputJSONSchema:
+		if req.StructuredOutput.Schema == nil {
+			return fmt.Errorf("loom/zhipuai: json_schema structured output has no schema")
+		}
+		out.ResponseFormat.OfJSONSchema = &shared.ResponseFormatJSONSchemaParam{
+			JSONSchema: shared.ResponseFormatJSONSchemaJSONSchemaParam{
+				Name:        loom.NormalizeStructuredOutputName(req.StructuredOutput.Name),
+				Description: param.NewOpt(req.StructuredOutput.Description),
+				Schema:      req.StructuredOutput.Schema,
+				Strict:      param.NewOpt(true),
+			},
+			Type: "",
+		}
+	case loom.StructuredOutputJSONObject:
+		out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{Type: ""}
+	case loom.StructuredOutputUnsupported:
+		// send nothing
+	case loom.StructuredOutputNone:
+		// The request side forbids none, which is reserved for capability declarations;
+		// CheckRequestAgainstCapabilities already rejects it earlier
+		return fmt.Errorf("loom/zhipuai: StructuredOutput.Mode may not be %q", req.StructuredOutput.Mode)
+	default:
+		return fmt.Errorf("loom/zhipuai: unknown structured output mode %q", req.StructuredOutput.Mode)
+	}
+	return nil
 }
 
 // translateReasoning preserves explicit controls even for undeclared capabilities.
@@ -318,8 +331,8 @@ func finishError(reason string) error {
 	case "network_error":
 		return errors.New("loom/zhipuai: inference network_error")
 	case "model_context_window_exceeded":
-		return &APIError{Code: reason, Message: "model context window exceeded"}
+		return &APIError{Code: reason, Message: "model context window exceeded", StatusCode: 0, RequestID: "", Header: nil, Cause: nil}
 	default:
-		return &APIError{Code: "invalid_finish_reason", Message: fmt.Sprintf("unexpected finish_reason %q", reason)}
+		return &APIError{Code: "invalid_finish_reason", Message: fmt.Sprintf("unexpected finish_reason %q", reason), StatusCode: 0, RequestID: "", Header: nil, Cause: nil}
 	}
 }

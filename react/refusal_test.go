@@ -1,4 +1,4 @@
-package react
+package react_test
 
 import (
 	"context"
@@ -6,7 +6,12 @@ import (
 	"testing"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/react"
 )
+
+// documentedDefaultRefusals is the bound a run uses when Config.MaxConsecutiveRefusals
+// is zero.
+const documentedDefaultRefusals = 3
 
 // A model that keeps bundling the terminal tool with others is making no progress, so the run stops
 // with a clear error instead of asking again until an unlimited MaxSteps runs out.
@@ -16,17 +21,22 @@ func TestConsecutiveRefusedBatchesAreBounded(t *testing.T) {
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil })
 	mixed := &loom.ChatResponse{
-		ToolCalls:    []loom.ToolCall{{ID: "c1", Name: "lookup"}, {ID: "c2", Name: "finalize_answer"}},
-		FinishReason: loom.FinishReasonToolCalls,
+		ToolCalls:        []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}, {ID: "c2", Name: "finalize_answer", Arguments: ""}},
+		FinishReason:     loom.FinishReasonToolCalls,
+		Content:          "",
+		ReasoningContent: "",
+		ReasoningDetails: nil,
+		Usage:            loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
+		Model:            "",
 	}
-	model := &scriptedModel{responses: []*loom.ChatResponse{mixed, mixed, mixed, mixed}}
-	cfg := Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls))}
+	model := &scriptedModel{responses: []*loom.ChatResponse{mixed, mixed, mixed, mixed}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
+	cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls)), SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 	result, err := runTerminalCase(t, cfg, "refusal-bound")
-	refused, ok := errors.AsType[*RefusedBatchesError](err)
+	refused, ok := errors.AsType[*react.RefusedBatchesError](err)
 	if !ok {
 		t.Fatalf("err = %v, want a RefusedBatchesError", err)
 	}
-	if refused.Refusals != defaultMaxConsecutiveRefusals || refused.Reason != "terminal_tool_not_alone" {
+	if refused.Refusals != documentedDefaultRefusals || refused.Reason != "terminal_tool_not_alone" {
 		t.Fatalf("refusal = %+v", refused)
 	}
 	if result != nil {
@@ -35,8 +45,8 @@ func TestConsecutiveRefusedBatchesAreBounded(t *testing.T) {
 	if lookupCalls != 0 || terminalCalls != 0 {
 		t.Fatalf("nothing may run: lookup=%d terminal=%d", lookupCalls, terminalCalls)
 	}
-	if len(model.requests) != int(defaultMaxConsecutiveRefusals) {
-		t.Fatalf("requests = %d, want %d: the run must stop before asking again", len(model.requests), defaultMaxConsecutiveRefusals)
+	if len(model.requests) != int(documentedDefaultRefusals) {
+		t.Fatalf("requests = %d, want %d: the run must stop before asking again", len(model.requests), documentedDefaultRefusals)
 	}
 	// The refusals were written as tool results before the run stopped.
 	if content := toolResultContent(model.requests[1].Messages, "c1"); content == "" {
@@ -51,19 +61,29 @@ func TestRefusalCounterResetsAfterExecution(t *testing.T) {
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil })
 	mixed := &loom.ChatResponse{
-		ToolCalls:    []loom.ToolCall{{ID: "c1", Name: "lookup"}, {ID: "c2", Name: "finalize_answer"}},
-		FinishReason: loom.FinishReasonToolCalls,
+		ToolCalls:        []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}, {ID: "c2", Name: "finalize_answer", Arguments: ""}},
+		FinishReason:     loom.FinishReasonToolCalls,
+		Content:          "",
+		ReasoningContent: "",
+		ReasoningDetails: nil,
+		Usage:            loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
+		Model:            "",
 	}
 	lookupOnly := &loom.ChatResponse{
-		ToolCalls:    []loom.ToolCall{{ID: "c3", Name: "lookup"}},
-		FinishReason: loom.FinishReasonToolCalls,
+		ToolCalls:        []loom.ToolCall{{ID: "c3", Name: "lookup", Arguments: ""}},
+		FinishReason:     loom.FinishReasonToolCalls,
+		Content:          "",
+		ReasoningContent: "",
+		ReasoningDetails: nil,
+		Usage:            loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
+		Model:            "",
 	}
 	model := &scriptedModel{responses: []*loom.ChatResponse{
 		mixed, lookupOnly, mixed, lookupOnly,
-		{ToolCalls: []loom.ToolCall{{ID: "c4", Name: "finalize_answer"}}, FinishReason: loom.FinishReasonToolCalls},
-		{Content: "the answer", FinishReason: loom.FinishReasonStop},
-	}}
-	cfg := Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls))}
+		{ToolCalls: []loom.ToolCall{{ID: "c4", Name: "finalize_answer", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{Content: "the answer", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+	}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
+	cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls)), SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 	result, err := runTerminalCase(t, cfg, "refusal-reset")
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -83,13 +103,18 @@ func TestBudgetRefusalsAlsoCount(t *testing.T) {
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil }, loom.WithBillable())
 	lookupOnly := &loom.ChatResponse{
-		ToolCalls:    []loom.ToolCall{{ID: "c1", Name: "lookup"}},
-		FinishReason: loom.FinishReasonToolCalls,
+		ToolCalls:        []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}},
+		FinishReason:     loom.FinishReasonToolCalls,
+		Content:          "",
+		ReasoningContent: "",
+		ReasoningDetails: nil,
+		Usage:            loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
+		Model:            "",
 	}
-	model := &scriptedModel{responses: []*loom.ChatResponse{lookupOnly, lookupOnly, lookupOnly, lookupOnly}}
-	cfg := Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls)), MaxToolCalls: 1}
+	model := &scriptedModel{responses: []*loom.ChatResponse{lookupOnly, lookupOnly, lookupOnly, lookupOnly}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
+	cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls)), MaxToolCalls: 1, SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 	_, err := runTerminalCase(t, cfg, "budget-refusal-bound")
-	refused, ok := errors.AsType[*RefusedBatchesError](err)
+	refused, ok := errors.AsType[*react.RefusedBatchesError](err)
 	if !ok {
 		t.Fatalf("err = %v, want a RefusedBatchesError", err)
 	}

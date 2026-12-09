@@ -1,4 +1,4 @@
-package loom
+package loom_test
 
 import (
 	"context"
@@ -11,32 +11,34 @@ import (
 	"sync/atomic"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/loomagent/loom"
 )
 
 type integrityLog struct {
 	mu     sync.Mutex
-	events []TextIntegrityObservation
+	events []loom.TextIntegrityObservation
 }
 
-func (l *integrityLog) observe(_ context.Context, event TextIntegrityObservation) {
+func (l *integrityLog) observe(_ context.Context, event loom.TextIntegrityObservation) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.events = append(l.events, event)
 }
-func (l *integrityLog) snapshot() []TextIntegrityObservation {
+func (l *integrityLog) snapshot() []loom.TextIntegrityObservation {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return append([]TextIntegrityObservation(nil), l.events...)
+	return append([]loom.TextIntegrityObservation(nil), l.events...)
 }
 
 type integrityFixtureStream struct {
-	chunks           []*Chunk
+	chunks           []*loom.Chunk
 	index            int
 	endErr, closeErr error
 	closes           int
 }
 
-func (s *integrityFixtureStream) Recv() (*Chunk, error) {
+func (s *integrityFixtureStream) Recv() (*loom.Chunk, error) {
 	if s.index < len(s.chunks) {
 		v := s.chunks[s.index]
 		s.index++
@@ -51,15 +53,15 @@ func (s *integrityFixtureStream) Close() error { s.closes++; return s.closeErr }
 
 func TestTextIntegrityAllModelFieldsAreReadOnly(t *testing.T) {
 	t.Parallel()
-	log := &integrityLog{}
-	ctx := WithTextIntegrityObserver(t.Context(), log.observe)
-	response := &ChatResponse{Content: `{"answer":"\ufffd"}`, ReasoningContent: "思考出现�", ReasoningDetails: []byte(`{"text":"损坏�"}`), ToolCalls: []ToolCall{{ID: "call�", Name: "lookup�", Arguments: `{"city":"\ufffd"}`}}, Model: "reported-model", Usage: Usage{TotalTokens: 9}}
+	log := &integrityLog{mu: sync.Mutex{}, events: nil}
+	ctx := loom.WithTextIntegrityObserver(t.Context(), log.observe)
+	response := &loom.ChatResponse{Content: `{"answer":"\ufffd"}`, ReasoningContent: "思考出现�", ReasoningDetails: []byte(`{"text":"损坏�"}`), ToolCalls: []loom.ToolCall{{ID: "call�", Name: "lookup�", Arguments: `{"city":"\ufffd"}`}}, Model: "reported-model", Usage: loom.Usage{TotalTokens: 9, PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false}, FinishReason: ""}
 	before, err := json.Marshal(response)
 	if err != nil {
 		t.Fatal(err)
 	}
-	info := ModelInfo{Provider: "test", RequestModel: "requested-model", Ref: ModelRef{InstanceID: "db-model"}}
-	got, err := ObserveChat(ctx, info, func(context.Context) (*ChatResponse, error) { return response, nil })
+	info := loom.ModelInfo{Provider: "test", RequestModel: "requested-model", Ref: loom.ModelRef{InstanceID: "db-model", SnapshotID: ""}}
+	got, err := loom.ObserveChat(ctx, info, func(context.Context) (*loom.ChatResponse, error) { return response, nil })
 	after, marshalErr := json.Marshal(response)
 	if err != nil || marshalErr != nil || got != response || string(before) != string(after) {
 		t.Fatalf("observer changed response: %v %v", err, marshalErr)
@@ -80,6 +82,40 @@ func TestTextIntegrityAllModelFieldsAreReadOnly(t *testing.T) {
 			t.Errorf("missing %s", field)
 		}
 	}
+}
+
+// observeContent hands text to the observer as a model's content and returns what it
+// found: as a complete response, or as a stream cut off by an error when partial.
+func observeContent(t *testing.T, text string, partial bool) []loom.TextIntegrityObservation {
+	t.Helper()
+	log := &integrityLog{mu: sync.Mutex{}, events: nil}
+	ctx := loom.WithTextIntegrityObserver(t.Context(), log.observe)
+	if !partial {
+		if _, err := loom.ObserveChat(ctx, loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, func(context.Context) (*loom.ChatResponse, error) {
+			return &loom.ChatResponse{Content: text, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return log.snapshot()
+	}
+	raw := &integrityFixtureStream{chunks: []*loom.Chunk{{ContentDelta: text, ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}}, endErr: errors.New("cut off"), index: 0, closeErr: nil, closes: 0}
+	stream, err := loom.ObserveStream(ctx, loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, func(context.Context) (loom.Stream, error) { return raw, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, recvErr := stream.Recv(); recvErr != nil {
+			break
+		}
+	}
+	_ = stream.Close()
+	events := log.snapshot()
+	for _, event := range events {
+		if !event.Partial {
+			t.Fatalf("a cut-off stream reported a complete finding: %+v", event)
+		}
+	}
+	return events
 }
 
 func TestTextIntegrityDetectsSupportedEncodingProblems(t *testing.T) {
@@ -117,9 +153,7 @@ func TestTextIntegrityDetectsSupportedEncodingProblems(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			log := &integrityLog{}
-			inspectIntegrityValue(tc.text, "test", tc.partial, integrityReporter(t.Context(), log.observe, TextIntegrityObservation{}))
-			events := log.snapshot()
+			events := observeContent(t, tc.text, tc.partial)
 			found := false
 			for _, e := range events {
 				if e.Kind == tc.kind {
@@ -139,41 +173,44 @@ func TestTextIntegrityDetectsSupportedEncodingProblems(t *testing.T) {
 func TestTextIntegritySamplesAreBoundedAndIncludeFailure(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat("前", 100) + "�" + strings.Repeat("后", 10000)
-	got := integritySample(text, len(strings.Repeat("前", 100)))
-	if !strings.Contains(got, "�") || utf8.RuneCountInString(got) != 64 {
+	events := observeContent(t, text, false)
+	if len(events) != 1 {
+		t.Fatalf("events = %+v", events)
+	}
+	if got := events[0].Sample; !strings.Contains(got, "�") || utf8.RuneCountInString(got) != 64 {
 		t.Fatalf("sample=%q", got)
 	}
 }
 
 func TestTextIntegrityStreamJoinsEachChannelBeforeInspection(t *testing.T) {
 	t.Parallel()
-	log := &integrityLog{}
-	ctx := WithTextIntegrityObserver(t.Context(), log.observe)
-	chunks := []*Chunk{
-		{ContentDelta: "\xe4", ReasoningContentDelta: "正常", ToolCallDeltas: []ToolCallDelta{{Index: 2, ID: "call", Name: "lookup", Arguments: `{"value":"\u`}}},
+	log := &integrityLog{mu: sync.Mutex{}, events: nil}
+	ctx := loom.WithTextIntegrityObserver(t.Context(), log.observe)
+	chunks := []*loom.Chunk{
+		{ContentDelta: "\xe4", ReasoningContentDelta: "正常", ToolCallDeltas: []loom.ToolCallDelta{{Index: 2, ID: "call", Name: "lookup", Arguments: `{"value":"\u`}}, ReasoningDetails: nil, FinishReason: "", Usage: nil, Model: ""},
 		nil,
-		{ContentDelta: "\xbd\xa0", ReasoningDetails: []byte(`{"text":"thinking�"}`), ToolCallDeltas: []ToolCallDelta{{Index: 2, Arguments: `fffd"}`}}},
-		{ContentDelta: "好", ReasoningContentDelta: "思考", ReasoningDetails: []byte(`{"text":"thinking�"}`), Model: "actual"},
+		{ContentDelta: "\xbd\xa0", ReasoningDetails: []byte(`{"text":"thinking�"}`), ToolCallDeltas: []loom.ToolCallDelta{{Index: 2, Arguments: `fffd"}`, ID: "", Name: ""}}, ReasoningContentDelta: "", FinishReason: "", Usage: nil, Model: ""},
+		{ContentDelta: "好", ReasoningContentDelta: "思考", ReasoningDetails: []byte(`{"text":"thinking�"}`), Model: "actual", ToolCallDeltas: nil, FinishReason: "", Usage: nil},
 	}
-	raw := &integrityFixtureStream{chunks: chunks}
-	stream, err := ObserveStream(ctx, ModelInfo{Provider: "fixture"}, func(context.Context) (Stream, error) { return raw, nil })
+	raw := &integrityFixtureStream{chunks: chunks, index: 0, endErr: nil, closeErr: nil, closes: 0}
+	stream, err := loom.ObserveStream(ctx, loom.ModelInfo{Provider: "fixture", Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, RequestModel: ""}, func(context.Context) (loom.Stream, error) { return raw, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range chunks {
-		got, err := stream.Recv()
-		if err != nil || got != want {
+		got, recvErr := stream.Recv()
+		if recvErr != nil || got != want {
 			t.Fatal("chunk identity changed")
 		}
 		if len(log.snapshot()) != 0 {
 			t.Fatal("diagnostics ran before assembly")
 		}
 	}
-	if _, err := stream.Recv(); err != io.EOF {
-		t.Fatalf("EOF changed: %v", err)
+	if _, endErr := stream.Recv(); endErr != io.EOF { //nolint:errorlint // the error must come back unwrapped, so identity is what is checked
+		t.Fatalf("EOF changed: %v", endErr)
 	}
-	if err := stream.Close(); err != nil {
-		t.Fatal(err)
+	if closeErr := stream.Close(); closeErr != nil {
+		t.Fatal(closeErr)
 	}
 	events := log.snapshot()
 	if len(events) != 2 {
@@ -188,39 +225,41 @@ func TestTextIntegrityStreamJoinsEachChannelBeforeInspection(t *testing.T) {
 
 func TestTextIntegrityStreamErrorsAndCloseKeepTheirIdentity(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"close", "recv error", "wrapped EOF"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// endErr is the error the raw stream ends with, given the test's sentinel.
+		endErr func(sentinel error) error
+		// recv reports whether the end of the stream is received before Close.
+		recv bool
+		// findings is the number of integrity findings expected after closing twice.
+		findings int
+	}{
+		{name: "close", endErr: func(error) error { return nil }, recv: false, findings: 1},
+		{name: "recv error", endErr: func(sentinel error) error { return sentinel }, recv: true, findings: 1},
+		{name: "wrapped EOF", endErr: func(error) error { return errors.Join(io.EOF) }, recv: true, findings: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			log := &integrityLog{}
-			ctx := WithTextIntegrityObserver(t.Context(), log.observe)
+			log := &integrityLog{mu: sync.Mutex{}, events: nil}
+			ctx := loom.WithTextIntegrityObserver(t.Context(), log.observe)
 			sentinel := errors.New("original error")
-			raw := &integrityFixtureStream{chunks: []*Chunk{{ContentDelta: "损坏�\xe4"}}, closeErr: sentinel}
-			if mode == "recv error" {
-				raw.endErr = sentinel
-			}
-			if mode == "wrapped EOF" {
-				raw.endErr = errors.Join(io.EOF)
-			}
-			stream, err := ObserveStream(ctx, ModelInfo{}, func(context.Context) (Stream, error) { return raw, nil })
+			raw := &integrityFixtureStream{chunks: []*loom.Chunk{{ContentDelta: "损坏�\xe4", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}}, closeErr: sentinel, index: 0, endErr: tc.endErr(sentinel), closes: 0}
+			stream, err := loom.ObserveStream(ctx, loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, func(context.Context) (loom.Stream, error) { return raw, nil })
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, _ = stream.Recv()
-			if mode != "close" {
+			if tc.recv {
 				_, err = stream.Recv()
-				if err != raw.endErr {
+				if err != raw.endErr { //nolint:errorlint // the error must come back unwrapped, so identity is what is checked
 					t.Fatalf("receive error changed: %v", err)
 				}
 			}
-			if err = stream.Close(); err != sentinel {
+			if err = stream.Close(); err != sentinel { //nolint:errorlint // the error must come back unwrapped, so identity is what is checked
 				t.Fatalf("close error changed: %v", err)
 			}
 			_ = stream.Close()
-			want := 1
-			if mode == "wrapped EOF" {
-				want = 2
-			}
-			if events := log.snapshot(); len(events) != want {
+			if events := log.snapshot(); len(events) != tc.findings {
 				t.Fatalf("wrong partial handling or duplicate close findings: %+v", events)
 			}
 		})
@@ -229,14 +268,16 @@ func TestTextIntegrityStreamErrorsAndCloseKeepTheirIdentity(t *testing.T) {
 
 func TestTextIntegrityNestedAndConcurrentModelCalls(t *testing.T) {
 	t.Parallel()
-	log := &integrityLog{}
-	ctx := WithTextIntegrityObserver(t.Context(), log.observe)
-	info := ModelInfo{Provider: "test"}
+	log := &integrityLog{mu: sync.Mutex{}, events: nil}
+	ctx := loom.WithTextIntegrityObserver(t.Context(), log.observe)
+	info := loom.ModelInfo{Provider: "test", Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, RequestModel: ""}
 	var workers sync.WaitGroup
 	for range 20 {
 		workers.Go(func() {
-			response, err := ObserveChat(ctx, info, func(inner context.Context) (*ChatResponse, error) {
-				return ObserveChat(inner, info, func(context.Context) (*ChatResponse, error) { return &ChatResponse{Content: "坏�"}, nil })
+			response, err := loom.ObserveChat(ctx, info, func(inner context.Context) (*loom.ChatResponse, error) {
+				return loom.ObserveChat(inner, info, func(context.Context) (*loom.ChatResponse, error) {
+					return &loom.ChatResponse{Content: "坏�", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, nil
+				})
 			})
 			if err != nil || response.Content != "坏�" {
 				t.Errorf("changed call result: %v", err)
@@ -247,11 +288,11 @@ func TestTextIntegrityNestedAndConcurrentModelCalls(t *testing.T) {
 	if n := len(log.snapshot()); n != 20 {
 		t.Fatalf("nested observers duplicated records: %d", n)
 	}
-	log = &integrityLog{}
-	ctx = WithTextIntegrityObserver(t.Context(), log.observe)
-	raw := &integrityFixtureStream{chunks: []*Chunk{{ContentDelta: "�"}}}
-	stream, err := ObserveStream(ctx, info, func(inner context.Context) (Stream, error) {
-		return ObserveStream(inner, info, func(context.Context) (Stream, error) { return raw, nil })
+	log = &integrityLog{mu: sync.Mutex{}, events: nil}
+	ctx = loom.WithTextIntegrityObserver(t.Context(), log.observe)
+	raw := &integrityFixtureStream{chunks: []*loom.Chunk{{ContentDelta: "�", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}}, index: 0, endErr: nil, closeErr: nil, closes: 0}
+	stream, err := loom.ObserveStream(ctx, info, func(inner context.Context) (loom.Stream, error) {
+		return loom.ObserveStream(inner, info, func(context.Context) (loom.Stream, error) { return raw, nil })
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -266,28 +307,31 @@ func TestTextIntegrityNestedAndConcurrentModelCalls(t *testing.T) {
 
 func TestTextIntegrityObserverPanicDoesNotChangeBusinessErrors(t *testing.T) {
 	t.Parallel()
-	ctx := WithTextIntegrityObserver(t.Context(), func(context.Context, TextIntegrityObservation) { panic("diagnostic failure") })
+	ctx := loom.WithTextIntegrityObserver(t.Context(), func(context.Context, loom.TextIntegrityObservation) { panic("diagnostic failure") })
 	sentinel := errors.New("original provider error")
-	response := &ChatResponse{Content: "坏�"}
-	got, err := ObserveChat(ctx, ModelInfo{}, func(context.Context) (*ChatResponse, error) { return response, sentinel })
-	if got != response || err != sentinel {
+	response := &loom.ChatResponse{Content: "坏�", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}
+	got, err := loom.ObserveChat(ctx, loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, func(context.Context) (*loom.ChatResponse, error) { return response, sentinel })
+	if got != response || err != sentinel { //nolint:errorlint // the error must come back unwrapped, so identity is what is checked
 		t.Fatalf("observer changed result: %v", err)
 	}
 }
 
+//nolint:paralleltest // exercises the process-wide observer SetTextIntegrityObserver installs
 func TestTextIntegrityDefaultObserverAndExplicitDisable(t *testing.T) {
-	log := &integrityLog{}
-	SetTextIntegrityObserver(log.observe)
-	t.Cleanup(func() { SetTextIntegrityObserver(nil) })
-	call := func(context.Context) (*ChatResponse, error) { return &ChatResponse{Content: "default�"}, nil }
-	_, _ = ObserveChat(t.Context(), ModelInfo{}, call)
-	_, _ = ObserveChat(WithTextIntegrityObserver(t.Context(), nil), ModelInfo{}, call)
+	log := &integrityLog{mu: sync.Mutex{}, events: nil}
+	loom.SetTextIntegrityObserver(log.observe)
+	t.Cleanup(func() { loom.SetTextIntegrityObserver(nil) })
+	call := func(context.Context) (*loom.ChatResponse, error) {
+		return &loom.ChatResponse{Content: "default�", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, nil
+	}
+	_, _ = loom.ObserveChat(t.Context(), loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, call)
+	_, _ = loom.ObserveChat(loom.WithTextIntegrityObserver(t.Context(), nil), loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, call)
 	if len(log.snapshot()) != 1 {
 		t.Fatal("default/override contract broken")
 	}
-	SetTextIntegrityObserver(nil)
-	raw := &integrityFixtureStream{}
-	stream, err := ObserveStream(t.Context(), ModelInfo{}, func(context.Context) (Stream, error) { return raw, nil })
+	loom.SetTextIntegrityObserver(nil)
+	raw := &integrityFixtureStream{chunks: nil, index: 0, endErr: nil, closeErr: nil, closes: 0}
+	stream, err := loom.ObserveStream(t.Context(), loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, func(context.Context) (loom.Stream, error) { return raw, nil })
 	if err != nil || stream != raw {
 		t.Fatal("disabled observer wrapped stream")
 	}
@@ -295,21 +339,21 @@ func TestTextIntegrityDefaultObserverAndExplicitDisable(t *testing.T) {
 
 func TestTextIntegrityRuntimeItemsAndToolResultsAreUnchanged(t *testing.T) {
 	t.Parallel()
-	log := &integrityLog{}
-	ctx := WithTextIntegrityObserver(t.Context(), log.observe)
-	calls := []ToolCall{{ID: "call", Name: "lookup", Arguments: `{"query":"\ufffd"}`}}
-	turn, err := Run(ctx, func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
+	log := &integrityLog{mu: sync.Mutex{}, events: nil}
+	ctx := loom.WithTextIntegrityObserver(t.Context(), log.observe)
+	calls := []loom.ToolCall{{ID: "call", Name: "lookup", Arguments: `{"query":"\ufffd"}`}}
+	turn, err := loom.Run(ctx, func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		if err := w.WriteReasoning(ctx, "思考", "reasoning�"); err != nil {
 			return err
 		}
 		if err := w.WriteToolCall(ctx, "lookup", calls[0]); err != nil {
 			return err
 		}
-		if err := w.WriteToolResult(ctx, "lookup", ToolResult{CallID: "call", ToolName: "lookup", Output: `{"result":"\ufffd"}`, Err: &ItemError{Code: "error�", Message: "failure�"}}); err != nil {
+		if err := w.WriteToolResult(ctx, "lookup", loom.ToolResult{CallID: "call", ToolName: "lookup", Output: `{"result":"\ufffd"}`, Err: &loom.ItemError{Code: "error�", Message: "failure�", Public: "", Detail: ""}}); err != nil {
 			return err
 		}
 		return w.FinalAnswer(ctx, "answer�")
-	}, RunOptions{ConversationID: "conversation"})
+	}, loom.RunOptions{ConversationID: "conversation", Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,13 +380,13 @@ type integrityBlockingStream struct {
 	once    sync.Once
 }
 
-func (s *integrityBlockingStream) Recv() (*Chunk, error) {
+func (s *integrityBlockingStream) Recv() (*loom.Chunk, error) {
 	if s.calls.Add(1) == 1 {
-		return &Chunk{ContentDelta: "before close�"}, nil
+		return &loom.Chunk{ContentDelta: "before close�", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}, nil
 	}
 	close(s.started)
 	<-s.closed
-	return &Chunk{ContentDelta: "late data�"}, io.ErrClosedPipe
+	return &loom.Chunk{ContentDelta: "late data�", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}, io.ErrClosedPipe
 }
 
 func (s *integrityBlockingStream) Close() error {
@@ -352,22 +396,22 @@ func (s *integrityBlockingStream) Close() error {
 
 func TestTextIntegrityCloseWhileReceivingReportsOnce(t *testing.T) {
 	t.Parallel()
-	log := &integrityLog{}
-	ctx := WithTextIntegrityObserver(t.Context(), log.observe)
-	raw := &integrityBlockingStream{started: make(chan struct{}), closed: make(chan struct{})}
-	stream, err := ObserveStream(ctx, ModelInfo{}, func(context.Context) (Stream, error) { return raw, nil })
+	log := &integrityLog{mu: sync.Mutex{}, events: nil}
+	ctx := loom.WithTextIntegrityObserver(t.Context(), log.observe)
+	raw := &integrityBlockingStream{started: make(chan struct{}), closed: make(chan struct{}), calls: atomic.Int32{}, once: sync.Once{}}
+	stream, err := loom.ObserveStream(ctx, loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, func(context.Context) (loom.Stream, error) { return raw, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _ = stream.Recv()
 	received := make(chan error, 1)
-	go func() { _, err := stream.Recv(); received <- err }()
+	go func() { _, recvErr := stream.Recv(); received <- recvErr }()
 	<-raw.started
-	if err := stream.Close(); err != nil {
-		t.Fatal(err)
+	if closeErr := stream.Close(); closeErr != nil {
+		t.Fatal(closeErr)
 	}
-	if err := <-received; err != io.ErrClosedPipe {
-		t.Fatalf("receive error changed: %v", err)
+	if receiveErr := <-received; receiveErr != io.ErrClosedPipe { //nolint:errorlint // the error must come back unwrapped, so identity is what is checked
+		t.Fatalf("receive error changed: %v", receiveErr)
 	}
 	if events := log.snapshot(); len(events) != 1 || !events[0].Partial {
 		t.Fatalf("concurrent close duplicated findings: %+v", events)
@@ -378,29 +422,29 @@ func TestTextIntegrityCloseAfterFinishReasonIsComplete(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
-		chunks  []*Chunk
+		chunks  []*loom.Chunk
 		partial bool
 	}{
-		{"finish reason seen", []*Chunk{{ContentDelta: "坏�"}, {FinishReason: FinishReasonStop}}, false},
-		{"no finish reason", []*Chunk{{ContentDelta: "坏�"}}, true},
+		{"finish reason seen", []*loom.Chunk{{ContentDelta: "坏�", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}, {FinishReason: loom.FinishReasonStop, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Usage: nil, Model: ""}}, false},
+		{"no finish reason", []*loom.Chunk{{ContentDelta: "坏�", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			log := &integrityLog{}
-			ctx := WithTextIntegrityObserver(t.Context(), log.observe)
-			stream, err := ObserveStream(ctx, ModelInfo{}, func(context.Context) (Stream, error) {
-				return &integrityFixtureStream{chunks: tc.chunks}, nil
+			log := &integrityLog{mu: sync.Mutex{}, events: nil}
+			ctx := loom.WithTextIntegrityObserver(t.Context(), log.observe)
+			stream, err := loom.ObserveStream(ctx, loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, func(context.Context) (loom.Stream, error) {
+				return &integrityFixtureStream{chunks: tc.chunks, index: 0, endErr: nil, closeErr: nil, closes: 0}, nil
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			for range tc.chunks {
-				if _, err := stream.Recv(); err != nil {
-					t.Fatal(err)
+				if _, recvErr := stream.Recv(); recvErr != nil {
+					t.Fatal(recvErr)
 				}
 			}
-			if err := stream.Close(); err != nil {
-				t.Fatal(err)
+			if closeErr := stream.Close(); closeErr != nil {
+				t.Fatal(closeErr)
 			}
 			events := log.snapshot()
 			if len(events) != 1 || events[0].Partial != tc.partial {
@@ -412,15 +456,15 @@ func TestTextIntegrityCloseAfterFinishReasonIsComplete(t *testing.T) {
 
 func TestTextIntegrityNilAndFailedModelResponses(t *testing.T) {
 	t.Parallel()
-	log := &integrityLog{}
-	ctx := WithTextIntegrityObserver(t.Context(), log.observe)
+	log := &integrityLog{mu: sync.Mutex{}, events: nil}
+	ctx := loom.WithTextIntegrityObserver(t.Context(), log.observe)
 	sentinel := errors.New("provider failure")
-	response, err := ObserveChat(ctx, ModelInfo{}, func(context.Context) (*ChatResponse, error) { return nil, sentinel })
-	if response != nil || err != sentinel {
+	response, err := loom.ObserveChat(ctx, loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, func(context.Context) (*loom.ChatResponse, error) { return nil, sentinel })
+	if response != nil || err != sentinel { //nolint:errorlint // the error must come back unwrapped, so identity is what is checked
 		t.Fatal("nil response/error changed")
 	}
-	stream, err := ObserveStream(ctx, ModelInfo{}, func(context.Context) (Stream, error) { return nil, sentinel })
-	if stream != nil || err != sentinel {
+	stream, err := loom.ObserveStream(ctx, loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, func(context.Context) (loom.Stream, error) { return nil, sentinel })
+	if stream != nil || err != sentinel { //nolint:errorlint // the error must come back unwrapped, so identity is what is checked
 		t.Fatal("stream opening failure changed")
 	}
 	if len(log.snapshot()) != 0 {

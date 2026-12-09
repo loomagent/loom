@@ -3,6 +3,7 @@ package loom
 import (
 	"context"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -89,15 +90,23 @@ func newTurnState(
 	captureContent bool,
 ) *turnState {
 	return &turnState{
-		turnIdx:        turnIdx,
-		turnPath:       formatTurnPath(turnIdx),
-		conversationID: conversationID,
-		sinks:          sinks,
-		onSinkErr:      onSinkErr,
-		strictSink:     strictSink,
-		metadata:       metadata,
-		captureContent: captureContent,
-		createdAt:      time.Now(),
+		turnIdx:               turnIdx,
+		turnPath:              formatTurnPath(turnIdx),
+		conversationID:        conversationID,
+		sinks:                 sinks,
+		onSinkErr:             onSinkErr,
+		strictSink:            strictSink,
+		metadata:              metadata,
+		captureContent:        captureContent,
+		createdAt:             time.Now(),
+		mu:                    sync.Mutex{},
+		agentName:             "",
+		closeReason:           nil,
+		finalAnswerInProgress: false,
+		items:                 nil,
+		sinkErr:               nil,
+		callIDCounter:         0,
+		totalUsage:            Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
 	}
 }
 
@@ -114,7 +123,7 @@ func (s *turnState) sealFinalAnswerLocked() {
 	if s.closeReason != nil {
 		return
 	}
-	s.closeReason = &CloseReason{Code: CloseCodeFinalAnswer}
+	s.closeReason = &CloseReason{Code: CloseCodeFinalAnswer, Message: "", Cause: nil, Public: ""}
 }
 
 // nextToolCallIDLocked is called with mu already held, and returns an incrementing
@@ -166,7 +175,7 @@ func newRootScope(state *turnState) *writerScope {
 	return &writerScope{
 		state:    state,
 		path:     state.turnPath,
-		counters: map[ItemKind]uint64{},
+		counters: make(map[ItemKind]uint64),
 		indices:  nil,
 	}
 }
@@ -370,7 +379,7 @@ func (w *writerScope) StreamReasoning(ctx context.Context, label string, fn func
 	}
 	w.state.emitItemStarted(ctx, item)
 
-	stream := &itemTextStream{state: w.state, itemPath: item.Path}
+	stream := &itemTextStream{state: w.state, itemPath: item.Path, core: streamCore{mu: sync.Mutex{}, accumText: strings.Builder{}, finalText: nil}}
 	fnErr := fn(stream)
 
 	snapshot := w.finalizeStreamItem(selfIdx, stream.core.finalize(), fnErr)
@@ -395,13 +404,23 @@ func (w *writerScope) openStreamItem(kind ItemKind, label string, fill func(*Ite
 	w.counters[kind] = idx + 1
 	now := time.Now()
 	item := Item{
-		Kind:      kind,
-		Index:     idx,
-		Path:      formatChildPath(w.path, kind, idx),
-		Label:     label,
-		Status:    ItemStatusInProgress,
-		StartedAt: now,
-		UpdatedAt: now,
+		Kind:           kind,
+		Index:          idx,
+		Path:           formatChildPath(w.path, kind, idx),
+		Label:          label,
+		Status:         ItemStatusInProgress,
+		StartedAt:      now,
+		UpdatedAt:      now,
+		Text:           "",
+		MessageSource:  "",
+		MessagePurpose: "",
+		ToolName:       "",
+		ToolCallID:     "",
+		Arguments:      "",
+		Output:         "",
+		Error:          nil,
+		Children:       nil,
+		Usage:          Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
 	}
 	fill(&item)
 	children := w.locateChildrenLocked()
@@ -462,13 +481,23 @@ func (w *writerScope) Step(ctx context.Context, label string, fn func(context.Co
 	path := formatChildPath(w.path, ItemKindStep, idx)
 	now := time.Now()
 	item := Item{
-		Kind:      ItemKindStep,
-		Index:     idx,
-		Path:      path,
-		Label:     label,
-		Status:    ItemStatusInProgress,
-		StartedAt: now,
-		UpdatedAt: now,
+		Kind:           ItemKindStep,
+		Index:          idx,
+		Path:           path,
+		Label:          label,
+		Status:         ItemStatusInProgress,
+		StartedAt:      now,
+		UpdatedAt:      now,
+		Text:           "",
+		MessageSource:  "",
+		MessagePurpose: "",
+		ToolName:       "",
+		ToolCallID:     "",
+		Arguments:      "",
+		Output:         "",
+		Error:          nil,
+		Children:       nil,
+		Usage:          Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
 	}
 	children := w.locateChildrenLocked()
 	*children = append(*children, item)
@@ -494,7 +523,7 @@ func (w *writerScope) Step(ctx context.Context, label string, fn func(context.Co
 		state:    w.state,
 		path:     path,
 		indices:  childIndices,
-		counters: map[ItemKind]uint64{},
+		counters: make(map[ItemKind]uint64),
 	}
 	stepCtx = withUsageScope(stepCtx, childScope)
 	fnErr := fn(stepCtx, &step{writerScope: childScope})
@@ -547,12 +576,23 @@ func (w *writerScope) writeSimpleItem(ctx context.Context, kind ItemKind, fillKi
 	w.counters[kind] = idx + 1
 	now := time.Now()
 	item := Item{
-		Kind:      kind,
-		Index:     idx,
-		Path:      formatChildPath(w.path, kind, idx),
-		Status:    ItemStatusCompleted,
-		StartedAt: now,
-		UpdatedAt: now,
+		Kind:           kind,
+		Index:          idx,
+		Path:           formatChildPath(w.path, kind, idx),
+		Status:         ItemStatusCompleted,
+		StartedAt:      now,
+		UpdatedAt:      now,
+		Text:           "",
+		MessageSource:  "",
+		MessagePurpose: "",
+		Label:          "",
+		ToolName:       "",
+		ToolCallID:     "",
+		Arguments:      "",
+		Output:         "",
+		Error:          nil,
+		Children:       nil,
+		Usage:          Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
 	}
 	fillKind(&item)
 

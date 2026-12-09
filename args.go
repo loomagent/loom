@@ -78,23 +78,6 @@ const (
 	argKindStrings
 )
 
-func (k argKind) String() string {
-	switch k {
-	case argKindString:
-		return "string"
-	case argKindUint:
-		return "integer"
-	case argKindFloat:
-		return "number"
-	case argKindBool:
-		return "boolean"
-	case argKindStrings:
-		return "string array"
-	default:
-		return "unknown"
-	}
-}
-
 // decodeHint describes the Go type a kind accepts, for a model-facing
 // diagnostic when a value passes the schema but does not fit the Go type.
 func (k argKind) decodeHint() string {

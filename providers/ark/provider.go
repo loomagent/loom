@@ -111,7 +111,7 @@ func New(cfg Config) (*Model, error) {
 	// Capabilities come from the caller or modelfactory; no model default is hardcoded
 	// here. Building the model without them leaves every capability undeclared, so each
 	// check passes requests through.
-	capabilities := loom.ModelCapabilities{}
+	capabilities := loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
 	if cfg.Capabilities != nil {
 		capabilities = cfg.Capabilities.Clone()
 	}
@@ -169,6 +169,7 @@ func (m *Model) chatRaw(ctx context.Context, req arkmodel.CreateChatCompletionRe
 		FinishReason:     translateFinishReason(choice.FinishReason),
 		Usage:            translateUsage(&out.Usage, evidence.known()),
 		Model:            out.Model,
+		ReasoningDetails: nil,
 	}, nil
 }
 
@@ -182,7 +183,7 @@ func (m *Model) Stream(ctx context.Context, req loom.ChatRequest) (loom.Stream, 
 	}
 	arkReq.Stream = new(true)
 	if arkReq.StreamOptions == nil {
-		arkReq.StreamOptions = &arkmodel.StreamOptions{IncludeUsage: true}
+		arkReq.StreamOptions = &arkmodel.StreamOptions{IncludeUsage: true, ChunkIncludeUsage: false}
 	} else {
 		arkReq.StreamOptions.IncludeUsage = true
 	}
@@ -196,7 +197,7 @@ func (m *Model) streamRaw(ctx context.Context, req arkmodel.CreateChatCompletion
 	if err != nil {
 		return nil, fmt.Errorf("loom/ark: stream: %w", normalizeError(err))
 	}
-	decoder := &usageUnmarshaler{inner: stream.Unmarshaler}
+	decoder := &usageUnmarshaler{inner: stream.Unmarshaler, evidence: usageEvidence{Usage: nil}}
 	stream.Unmarshaler = decoder
 	return &streamAdapter{inner: stream, usageDecoder: decoder}, nil
 }
@@ -215,7 +216,7 @@ func (s *streamAdapter) Recv() (*loom.Chunk, error) {
 		}
 		return nil, normalizeError(err) // io.EOF passes through
 	}
-	chunk := &loom.Chunk{Model: raw.Model}
+	chunk := &loom.Chunk{Model: raw.Model, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil}
 	if raw.Usage != nil {
 		u := translateUsage(raw.Usage, s.usageDecoder != nil && s.usageDecoder.evidence.known())
 		chunk.Usage = &u
@@ -246,15 +247,38 @@ func (s *streamAdapter) Close() error {
 // Reasoning.Effort is sent unchanged after provider/model contract validation.
 func (m *Model) buildRequest(req loom.ChatRequest) (_ arkmodel.CreateChatCompletionRequest, err error) {
 	defer func() { err = loom.LocalRequestError(err) }()
-	if err := loom.ValidateChatRequest(req); err != nil {
-		return arkmodel.CreateChatCompletionRequest{}, err
+	if validateChatRequestErr := loom.ValidateChatRequest(req); validateChatRequestErr != nil {
+		return arkmodel.CreateChatCompletionRequest{}, validateChatRequestErr
 	}
 	out := arkmodel.CreateChatCompletionRequest{
-		Model:    m.name,
-		Messages: translateMessages(req.Messages),
+		Model:               m.name,
+		Messages:            translateMessages(req.Messages),
+		MaxTokens:           nil,
+		Temperature:         nil,
+		TopP:                nil,
+		Stream:              nil,
+		Stop:                nil,
+		FrequencyPenalty:    nil,
+		LogitBias:           nil,
+		LogProbs:            nil,
+		TopLogProbs:         nil,
+		User:                nil,
+		FunctionCall:        nil,
+		Tools:               nil,
+		ToolChoice:          nil,
+		StreamOptions:       nil,
+		PresencePenalty:     nil,
+		RepetitionPenalty:   nil,
+		N:                   nil,
+		ResponseFormat:      nil,
+		ParallelToolCalls:   nil,
+		ServiceTier:         nil,
+		Thinking:            nil,
+		MaxCompletionTokens: nil,
+		ReasoningEffort:     nil,
 	}
-	if err := loom.CheckRequestAgainstCapabilities(m.capabilities, req); err != nil {
-		return arkmodel.CreateChatCompletionRequest{}, fmt.Errorf("loom/ark: %w", err)
+	if checkRequestAgainstCapabilitiesErr := loom.CheckRequestAgainstCapabilities(m.capabilities, req); checkRequestAgainstCapabilitiesErr != nil {
+		return arkmodel.CreateChatCompletionRequest{}, fmt.Errorf("loom/ark: %w", checkRequestAgainstCapabilitiesErr)
 	}
 	resolved, err := loom.ResolveModelReasoning("ark", m.name, m.capabilities, req.Reasoning)
 	if err != nil {
@@ -289,17 +313,17 @@ func (m *Model) buildRequest(req loom.ChatRequest) (_ arkmodel.CreateChatComplet
 		out.Stop = req.Stop
 	}
 	if len(req.Tools) > 0 {
-		tools, err := translateTools(req.Tools)
-		if err != nil {
-			return arkmodel.CreateChatCompletionRequest{}, err
+		tools, translateToolsErr := translateTools(req.Tools)
+		if translateToolsErr != nil {
+			return arkmodel.CreateChatCompletionRequest{}, translateToolsErr
 		}
 		out.Tools = tools
 	}
 	if req.ToolChoice != nil {
 		out.ToolChoice = translateToolChoice(req.ToolChoice)
 	}
-	if err := applyResponseFormat(&out, req); err != nil {
-		return arkmodel.CreateChatCompletionRequest{}, err
+	if applyResponseFormatErr := applyResponseFormat(&out, req); applyResponseFormatErr != nil {
+		return arkmodel.CreateChatCompletionRequest{}, applyResponseFormatErr
 	}
 	return out, nil
 }
@@ -325,9 +349,10 @@ func applyResponseFormat(out *arkmodel.CreateChatCompletionRequest, req loom.Cha
 					// is always what the caller wants; see the loom.StructuredOutput comment
 					Strict: true,
 				},
+				Schema: nil, //nolint:staticcheck // exhaustruct lists every field; the deprecated Schema stays unset
 			}
 		case loom.StructuredOutputJSONObject:
-			out.ResponseFormat = &arkmodel.ResponseFormat{Type: arkmodel.ResponseFormatJsonObject}
+			out.ResponseFormat = &arkmodel.ResponseFormat{Type: arkmodel.ResponseFormatJsonObject, JSONSchema: nil, Schema: nil} //nolint:staticcheck // exhaustruct lists every field; the deprecated Schema stays unset
 		case loom.StructuredOutputUnsupported:
 			// send nothing
 		case loom.StructuredOutputNone:
@@ -342,9 +367,9 @@ func applyResponseFormat(out *arkmodel.CreateChatCompletionRequest, req loom.Cha
 
 	switch req.ResponseFormat {
 	case loom.ResponseFormatJSONObject:
-		out.ResponseFormat = &arkmodel.ResponseFormat{Type: arkmodel.ResponseFormatJsonObject}
+		out.ResponseFormat = &arkmodel.ResponseFormat{Type: arkmodel.ResponseFormatJsonObject, JSONSchema: nil, Schema: nil} //nolint:staticcheck // exhaustruct lists every field; the deprecated Schema stays unset
 	case loom.ResponseFormatText:
-		out.ResponseFormat = &arkmodel.ResponseFormat{Type: arkmodel.ResponseFormatText}
+		out.ResponseFormat = &arkmodel.ResponseFormat{Type: arkmodel.ResponseFormatText, JSONSchema: nil, Schema: nil} //nolint:staticcheck // exhaustruct lists every field; the deprecated Schema stays unset
 	case loom.ResponseFormatDefault:
 		// send nothing
 	default:
@@ -356,9 +381,9 @@ func applyResponseFormat(out *arkmodel.CreateChatCompletionRequest, req loom.Cha
 func translateMessages(msgs []loom.Message) []*arkmodel.ChatCompletionMessage {
 	out := make([]*arkmodel.ChatCompletionMessage, 0, len(msgs))
 	for _, m := range msgs {
-		gm := &arkmodel.ChatCompletionMessage{Role: translateRole(m.Role)}
+		gm := &arkmodel.ChatCompletionMessage{Role: translateRole(m.Role), Content: nil, ReasoningContent: nil, EncryptedContent: nil, Name: nil, FunctionCall: nil, ToolCalls: nil, ToolCallID: ""}
 		// content may be empty when an assistant message carries tool calls
-		if text := loom.TextOf(m.Parts); m.Role != loom.RoleAssistant || text != "" || len(m.ToolCalls) <= 0 {
+		if text := loom.TextOf(m.Parts); m.Role != loom.RoleAssistant || text != "" || len(m.ToolCalls) == 0 {
 			gm.Content = translateContent(m)
 		}
 		if m.ReasoningContent != "" {
@@ -382,6 +407,7 @@ func translateMessages(msgs []loom.Message) []*arkmodel.ChatCompletionMessage {
 						Name:      tc.Name,
 						Arguments: tc.Arguments,
 					},
+					Index: nil,
 				})
 			}
 		}
@@ -404,28 +430,36 @@ func translateContent(m loom.Message) *arkmodel.ChatCompletionMessageContent {
 	if m.Role != loom.RoleUser || !slices.ContainsFunc(m.Parts, func(part loom.ContentPart) bool {
 		return part.Type == loom.ContentImage
 	}) {
-		return &arkmodel.ChatCompletionMessageContent{StringValue: &text}
+		return &arkmodel.ChatCompletionMessageContent{StringValue: &text, ListValue: nil}
 	}
 	list := make([]*arkmodel.ChatCompletionMessageContentPart, 0, len(m.Parts))
 	for _, part := range m.Parts {
 		switch part.Type {
 		case loom.ContentText:
 			list = append(list, &arkmodel.ChatCompletionMessageContentPart{
-				Type: arkmodel.ChatCompletionMessageContentPartTypeText,
-				Text: part.Text,
+				Type:       arkmodel.ChatCompletionMessageContentPartTypeText,
+				Text:       part.Text,
+				ImageURL:   nil,
+				VideoURL:   nil,
+				InputAudio: nil,
 			})
 		case loom.ContentImage:
-			image := &arkmodel.ChatMessageImageURL{URL: part.ImageURL}
+			image := &arkmodel.ChatMessageImageURL{URL: part.ImageURL, Detail: "", MinPixels: nil, MaxPixels: nil}
 			if part.ImageDetail != "" {
 				image.Detail = arkmodel.ImageURLDetail(part.ImageDetail)
 			}
 			list = append(list, &arkmodel.ChatCompletionMessageContentPart{
-				Type:     arkmodel.ChatCompletionMessageContentPartTypeImageURL,
-				ImageURL: image,
+				Type:       arkmodel.ChatCompletionMessageContentPartTypeImageURL,
+				ImageURL:   image,
+				Text:       "",
+				VideoURL:   nil,
+				InputAudio: nil,
 			})
+		default:
+			// Request validation rejects other part types before translation.
 		}
 	}
-	return &arkmodel.ChatCompletionMessageContent{ListValue: list}
+	return &arkmodel.ChatCompletionMessageContent{ListValue: list, StringValue: nil}
 }
 
 func translateRole(r loom.Role) string {
@@ -445,7 +479,7 @@ func translateRole(r loom.Role) string {
 
 // translateTools converts declared tools into Ark tools.
 //
-// The parameter schema is carried as jsontext.Value, not as a []byte: the SDK's
+// The parameter schema is carried as [jsontext.Value], not as a []byte: the SDK's
 // Parameters field is an interface, and the encoder turns a plain []byte into a base64
 // string, which the endpoint cannot read as a schema. A schema that cannot be serialized
 // fails the request rather than advertising the tool without its parameters, which would
@@ -564,11 +598,11 @@ func translateUsage(u *arkmodel.Usage, reasoningKnown bool) loom.Usage {
 		return loom.Usage{}
 	}
 	return loom.Usage{
-		PromptTokens:         uint64(u.PromptTokens),
-		CompletionTokens:     uint64(u.CompletionTokens),
-		TotalTokens:          uint64(u.TotalTokens),
-		CachedTokens:         uint64(u.PromptTokensDetails.CachedTokens),
-		ReasoningTokens:      uint64(u.CompletionTokensDetails.ReasoningTokens),
+		PromptTokens:         uint64(u.PromptTokens),                            //nolint:gosec // token counts from the SDK are never negative
+		CompletionTokens:     uint64(u.CompletionTokens),                        //nolint:gosec // token counts from the SDK are never negative
+		TotalTokens:          uint64(u.TotalTokens),                             //nolint:gosec // token counts from the SDK are never negative
+		CachedTokens:         uint64(u.PromptTokensDetails.CachedTokens),        //nolint:gosec // token counts from the SDK are never negative
+		ReasoningTokens:      uint64(u.CompletionTokensDetails.ReasoningTokens), //nolint:gosec // token counts from the SDK are never negative
 		ReasoningTokensKnown: reasoningKnown,
 	}
 }
@@ -599,8 +633,8 @@ func derefString(p *string) string {
 	return *p
 }
 
-// Keeps io.EOF from becoming an unused import: the provider does not use it directly, but
-// StreamWithRetry inspects it with errors.Is when streamAdapter.Recv passes it up.
+// Keeps [io.EOF] from becoming an unused import: the provider does not use it directly, but
+// StreamWithRetry inspects it with [errors.Is] when streamAdapter.Recv passes it up.
 var _ = io.EOF
 
 var _ = errors.As

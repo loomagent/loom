@@ -10,9 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openai/openai-go/v4"
+
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/internal/openaicompat"
-	"github.com/openai/openai-go/v4"
 )
 
 // APIError keeps Zhipu's business code separate from HTTP status: a 429 can
@@ -37,7 +38,7 @@ func (e *APIError) Is(target error) bool {
 // RejectsCapability requires both a parameter error code and an explicit
 // reference to the probed field. Other 400s are operational failures.
 func (e *APIError) RejectsCapability(field string) bool {
-	if e.StatusCode != 400 {
+	if e.StatusCode != http.StatusBadRequest {
 		return false
 	}
 	switch e.Code {
@@ -46,6 +47,24 @@ func (e *APIError) RejectsCapability(field string) bool {
 		return false
 	}
 	msg := strings.ToLower(e.Message)
+	if !mentionsCapabilityField(msg, field) {
+		return false
+	}
+	markers, ok := capabilityRejectionMarkers(msg, field)
+	if !ok {
+		return false
+	}
+	for _, marker := range markers {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// mentionsCapabilityField reports whether the lowercased message refers to the
+// probed field.
+func mentionsCapabilityField(msg, field string) bool {
 	fieldNames := []string{strings.ToLower(field)}
 	switch field {
 	case "thinking":
@@ -64,35 +83,32 @@ func (e *APIError) RejectsCapability(field string) bool {
 	if field == "reasoning_effort" && strings.Contains(msg, "low") && strings.Contains(msg, "high") && strings.Contains(msg, "max") && (strings.Contains(msg, "请使用") || strings.Contains(msg, "仅支持") || strings.Contains(msg, "only support")) {
 		matched = true
 	}
-	if !matched {
-		return false
-	}
+	return matched
+}
+
+// capabilityRejectionMarkers returns the phrases that make the message a
+// capability rejection for field. It reports false when the message rejects
+// something narrower than the capability itself.
+func capabilityRejectionMarkers(msg, field string) ([]string, bool) {
 	markers := []string{"not support", "unsupported", "不支持", "only support", "仅支持"}
-	if field == "response_format" {
-		// An invalid schema/parameter is not evidence that the format itself is
-		// unavailable. Require an explicit capability rejection for this probe.
-		// Providers may reject one schema keyword, constraint, or nested type
-		// while accepting json_schema itself. These narrower errors are unknown
-		// format capability evidence, even when they say "unsupported".
-		path := strings.NewReplacer("/", ".", "[", ".", "]", "", "'", "", "\"", "", " ", "").Replace(msg)
-		if strings.Contains(path, "json_schema.schema") || strings.Contains(path, "response_format.schema") {
-			return false
-		}
-		for _, marker := range []string{"keyword", "constraint", "关键字", "关键词", "约束"} {
-			if strings.Contains(msg, marker) {
-				return false
-			}
-		}
-		markers = append(markers, "type is unavailable", "type unavailable")
-	} else {
-		markers = append(markers, "invalid", "非法")
+	if field != "response_format" {
+		return append(markers, "invalid", "非法"), true
 	}
-	for _, marker := range markers {
+	// An invalid schema/parameter is not evidence that the format itself is
+	// unavailable. Require an explicit capability rejection for this probe.
+	// Providers may reject one schema keyword, constraint, or nested type
+	// while accepting json_schema itself. These narrower errors are unknown
+	// format capability evidence, even when they say "unsupported".
+	path := strings.NewReplacer("/", ".", "[", ".", "]", "", "'", "", "\"", "", " ", "").Replace(msg)
+	if strings.Contains(path, "json_schema.schema") || strings.Contains(path, "response_format.schema") {
+		return nil, false
+	}
+	for _, marker := range []string{"keyword", "constraint", "关键字", "关键词", "约束"} {
 		if strings.Contains(msg, marker) {
-			return true
+			return nil, false
 		}
 	}
-	return false
+	return append(markers, "type is unavailable", "type unavailable"), true
 }
 
 func normalizeError(err error) error {
@@ -103,29 +119,7 @@ func normalizeError(err error) error {
 		return err
 	}
 	if e, ok := errors.AsType[*openai.Error](err); ok {
-		out := &APIError{StatusCode: e.StatusCode, Code: e.Code, Message: e.Message, Cause: err}
-		// SDK Code is a string; tolerate numeric business codes in compatible responses.
-		var raw struct {
-			Code      any    `json:"code"`
-			Message   string `json:"message"`
-			RequestID string `json:"request_id"`
-		}
-		if jsonv2.Unmarshal([]byte(e.RawJSON()), &raw) == nil {
-			if raw.Code != nil {
-				out.Code = fmt.Sprint(raw.Code)
-			}
-			if raw.Message != "" {
-				out.Message = raw.Message
-			}
-			out.RequestID = raw.RequestID
-		}
-		if e.Response != nil {
-			out.Header = e.Response.Header.Clone()
-			if out.RequestID == "" {
-				out.RequestID = out.Header.Get("X-Request-ID")
-			}
-		}
-		return out
+		return apiErrorFromSDK(e, err)
 	}
 	if raw := openaicompat.StreamErrorBody(err); len(raw) > 0 {
 		var body struct {
@@ -134,10 +128,38 @@ func normalizeError(err error) error {
 			RequestID string `json:"request_id"`
 		}
 		if jsonv2.Unmarshal(raw, &body) == nil && body.Code != nil {
-			return &APIError{Code: fmt.Sprint(body.Code), Message: body.Message, RequestID: body.RequestID, Cause: err}
+			return &APIError{Code: fmt.Sprint(body.Code), Message: body.Message, RequestID: body.RequestID, Cause: err, StatusCode: 0, Header: nil}
 		}
 	}
 	return err
+}
+
+// apiErrorFromSDK builds an APIError from the SDK error e found in err,
+// preferring the business code, message and request ID in the raw body.
+func apiErrorFromSDK(e *openai.Error, err error) *APIError {
+	out := &APIError{StatusCode: e.StatusCode, Code: e.Code, Message: e.Message, Cause: err, RequestID: "", Header: nil}
+	// SDK Code is a string; tolerate numeric business codes in compatible responses.
+	var raw struct {
+		Code      any    `json:"code"`
+		Message   string `json:"message"`
+		RequestID string `json:"request_id"`
+	}
+	if jsonv2.Unmarshal([]byte(e.RawJSON()), &raw) == nil {
+		if raw.Code != nil {
+			out.Code = fmt.Sprint(raw.Code)
+		}
+		if raw.Message != "" {
+			out.Message = raw.Message
+		}
+		out.RequestID = raw.RequestID
+	}
+	if e.Response != nil {
+		out.Header = e.Response.Header.Clone()
+		if out.RequestID == "" {
+			out.RequestID = out.Header.Get("X-Request-ID")
+		}
+	}
+	return out
 }
 
 type classifier struct{}
@@ -164,7 +186,7 @@ func (classifier) ClassifyError(err error) loom.ErrorClass {
 		}
 		// Unknown 429s receive only the finite transient budget; never a long
 		// rate-limit loop for an undocumented business/quota error.
-		if e.StatusCode == 429 || e.StatusCode >= 500 {
+		if e.StatusCode == http.StatusTooManyRequests || e.StatusCode >= 500 {
 			return loom.ErrorClassTransient
 		}
 		return loom.ErrorClassPermanent
@@ -173,7 +195,7 @@ func (classifier) ClassifyError(err error) loom.ErrorClass {
 }
 func (classifier) IsServiceUnavailable(err error) bool {
 	e, ok := errors.AsType[*APIError](err)
-	return ok && (e.Code == "1305" || e.StatusCode == 503)
+	return ok && (e.Code == "1305" || e.StatusCode == http.StatusServiceUnavailable)
 }
 func (classifier) RetryAfter(err error) time.Duration {
 	e, ok := errors.AsType[*APIError](err)
@@ -181,7 +203,7 @@ func (classifier) RetryAfter(err error) time.Duration {
 		return 0
 	}
 	value := strings.TrimSpace(e.Header.Get("Retry-After"))
-	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+	if seconds, parseIntErr := strconv.ParseInt(value, 10, 64); parseIntErr == nil {
 		// Bound invalid/overflowing headers; the Loom elapsed budget still applies.
 		if seconds <= 0 {
 			return 0
@@ -191,7 +213,7 @@ func (classifier) RetryAfter(err error) time.Duration {
 		}
 		return time.Duration(seconds) * time.Second
 	}
-	if when, err := http.ParseTime(value); err == nil {
+	if when, parseTimeErr := http.ParseTime(value); parseTimeErr == nil {
 		return max(time.Duration(0), time.Until(when))
 	}
 	return 0

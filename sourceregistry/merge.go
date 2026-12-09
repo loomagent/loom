@@ -6,7 +6,7 @@ import "strings"
 // Store implementations should use this helper to keep derived fields
 // consistent.
 func NewSource(seq uint64, candidate Candidate) Source {
-	source, _ := MergeSource(Source{Seq: seq}, candidate)
+	source, _ := MergeSource(Source{Seq: seq, URL: "", OriginalURL: "", Domain: "", Origin: "", Title: "", Snippet: "", SearchDate: DateEvidence{Text: "", Source: ""}, PublishedDate: PublishedDate{At: nil, Text: "", Source: "", Confidence: ""}, Summary: "", Tier: "", Discovery: Discovery{TurnIndex: 0, Tool: "", Phase: "", Round: 0}, HasContent: false}, candidate)
 	return source
 }
 
@@ -53,7 +53,7 @@ func cleanDateEvidence(value DateEvidence) DateEvidence {
 }
 
 func clonePublishedDate(value PublishedDate) PublishedDate {
-	out := PublishedDate{Text: strings.TrimSpace(value.Text), Source: strings.TrimSpace(value.Source), Confidence: strings.TrimSpace(value.Confidence)}
+	out := PublishedDate{Text: strings.TrimSpace(value.Text), Source: strings.TrimSpace(value.Source), Confidence: strings.TrimSpace(value.Confidence), At: nil}
 	if value.At != nil {
 		at := *value.At
 		out.At = &at

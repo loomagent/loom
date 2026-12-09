@@ -24,7 +24,7 @@ const (
 )
 
 // WebSearcher performs provider-specific web searches behind a stable interface.
-type WebSearcher interface {
+type WebSearcher interface { //nolint:revive // exported API name; renaming would break importers
 	Search(ctx context.Context, request SearchRequest) (SearchResponse, error)
 }
 
@@ -99,18 +99,23 @@ func NewSearchTool(searcher WebSearcher, options SearchToolOptions) (loom.Tool, 
 	}
 	return loom.NewArgsTool(contract, description, func(ctx context.Context, args loom.Args) (string, error) {
 		queryText := strings.TrimSpace(query.Get(args))
-		limitValue := int(limit.Get(args))
+		limitValue := int(limit.Get(args)) //nolint:gosec // the contract caps limit at maxLimit, an int
 		if limitValue == 0 {
 			limitValue = defaultLimit
 		}
-		response, err := searcher.Search(ctx, SearchRequest{Query: queryText, Limit: limitValue})
-		if err != nil {
-			return "", fmt.Errorf("web search: %w", err)
-		}
-		data, err := jsonv2.Marshal(response)
-		if err != nil {
-			return "", fmt.Errorf("web search: marshal response: %w", err)
-		}
-		return string(data), nil
+		return search(ctx, searcher, SearchRequest{Query: queryText, Limit: limitValue})
 	}, loom.WithBillable()), nil
+}
+
+// search runs one search and encodes the response as the tool output.
+func search(ctx context.Context, searcher WebSearcher, request SearchRequest) (string, error) {
+	response, searchErr := searcher.Search(ctx, request)
+	if searchErr != nil {
+		return "", fmt.Errorf("web search: %w", searchErr)
+	}
+	data, searchErr := jsonv2.Marshal(response)
+	if searchErr != nil {
+		return "", fmt.Errorf("web search: marshal response: %w", searchErr)
+	}
+	return string(data), nil
 }

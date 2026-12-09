@@ -19,22 +19,22 @@ func TestJSONZeroValueOmission(t *testing.T) {
 	}{
 		{
 			name:  "source_minimal",
-			value: sourceregistry.Source{Seq: 1, URL: "https://example.com"},
+			value: sourceregistry.Source{Seq: 1, URL: "https://example.com", OriginalURL: "", Domain: "", Origin: "", Title: "", Snippet: "", SearchDate: sourceregistry.DateEvidence{Text: "", Source: ""}, PublishedDate: sourceregistry.PublishedDate{At: nil, Text: "", Source: "", Confidence: ""}, Summary: "", Tier: "", Discovery: sourceregistry.Discovery{TurnIndex: 0, Tool: "", Phase: "", Round: 0}, HasContent: false},
 			want:  `{"seq":1,"url":"https://example.com"}`,
 		},
 		{
 			name:  "input_minimal",
-			value: sourceregistry.Input{URL: "https://example.com"},
+			value: sourceregistry.Input{URL: "https://example.com", OriginalURL: "", Origin: "", Title: "", Snippet: "", SearchDate: sourceregistry.DateEvidence{Text: "", Source: ""}, PublishedDate: sourceregistry.PublishedDate{At: nil, Text: "", Source: "", Confidence: ""}, Summary: "", Tier: "", Discovery: sourceregistry.Discovery{TurnIndex: 0, Tool: "", Phase: "", Round: 0}, HasContent: false},
 			want:  `{"url":"https://example.com"}`,
 		},
 		{
 			name:  "discovery_preserves_zero_turn_index_omits_zero_round",
-			value: sourceregistry.Discovery{Tool: "web_search"},
+			value: sourceregistry.Discovery{Tool: "web_search", TurnIndex: 0, Phase: "", Round: 0},
 			want:  `{"turn_index":0,"tool":"web_search"}`,
 		},
 		{
 			name:  "ref_zero_fields_omitted",
-			value: sourceregistry.Ref{ID: "S1"},
+			value: sourceregistry.Ref{ID: "S1", Seq: 0, Created: false},
 			want:  `{"id":"S1"}`,
 		},
 	}
@@ -92,8 +92,8 @@ func TestJSONPopulatedRoundTrip(t *testing.T) {
 		t.Fatalf("Marshal Source: %v", err)
 	}
 	var gotSource sourceregistry.Source
-	if err := jsonv2.Unmarshal(rawSource, &gotSource); err != nil {
-		t.Fatalf("Unmarshal Source: %v", err)
+	if unmarshalErr := jsonv2.Unmarshal(rawSource, &gotSource); unmarshalErr != nil {
+		t.Fatalf("Unmarshal Source: %v", unmarshalErr)
 	}
 	if !reflect.DeepEqual(gotSource, wantSource) {
 		t.Fatalf("Source round-trip mismatch:\ngot:  %+v\nwant: %+v", gotSource, wantSource)
@@ -117,8 +117,8 @@ func TestJSONPopulatedRoundTrip(t *testing.T) {
 		t.Fatalf("Marshal Input: %v", err)
 	}
 	var gotInput sourceregistry.Input
-	if err := jsonv2.Unmarshal(rawInput, &gotInput); err != nil {
-		t.Fatalf("Unmarshal Input: %v", err)
+	if unmarshalErr := jsonv2.Unmarshal(rawInput, &gotInput); unmarshalErr != nil {
+		t.Fatalf("Unmarshal Input: %v", unmarshalErr)
 	}
 	if !reflect.DeepEqual(gotInput, wantInput) {
 		t.Fatalf("Input round-trip mismatch:\ngot:  %+v\nwant: %+v", gotInput, wantInput)
@@ -130,8 +130,8 @@ func TestJSONPopulatedRoundTrip(t *testing.T) {
 		t.Fatalf("Marshal Ref: %v", err)
 	}
 	var gotRef sourceregistry.Ref
-	if err := jsonv2.Unmarshal(rawRef, &gotRef); err != nil {
-		t.Fatalf("Unmarshal Ref: %v", err)
+	if unmarshalErr := jsonv2.Unmarshal(rawRef, &gotRef); unmarshalErr != nil {
+		t.Fatalf("Unmarshal Ref: %v", unmarshalErr)
 	}
 	if gotRef != wantRef {
 		t.Fatalf("Ref round-trip mismatch: got %+v, want %+v", gotRef, wantRef)

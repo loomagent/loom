@@ -25,7 +25,7 @@ import "context"
 //     it returns the error and the agent may choose to stop.
 //   - Writing after the Turn is sealed returns ErrTurnClosed, and the agent should
 //     exit quietly.
-type Writer interface {
+type Writer interface { //nolint:iface // exported API: Step embeds it and names a distinct role
 	// Path returns the full path this Writer sits at, such as
 	// "turn[0].step[0].step[1]". Use it for logging and debugging, or pass it to a
 	// helper.
@@ -82,7 +82,7 @@ type Writer interface {
 // Step is a Writer representing a nested container. Its surface is exactly
 // Writer's: there is no explicit Close, because the framework closes it when
 // Writer.Step's closure ends, and the closure's return value decides the outcome.
-type Step interface {
+type Step interface { //nolint:iface // exported API: names the step role of a Writer
 	Writer
 }
 

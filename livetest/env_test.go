@@ -1,4 +1,4 @@
-package livetest
+package livetest //nolint:testpackage // test-only directory: package livetest has no non-test files, so its name is what go list and go doc report
 
 import (
 	"os"
@@ -34,6 +34,7 @@ LOOM_LIVE_DEEPSEEK_MODELS=model-a, model-b
 				StructuredOutput: "json_object",
 				Models:           []string{"model-a", "model-b"},
 			}},
+			wantErr: "",
 		},
 		{
 			name: "listed providers are returned in order, and an unlisted block is not",
@@ -53,6 +54,7 @@ LOOM_LIVE_ARK_MODELS=model-d
 				{Provider: "zhipuai", BaseURL: "https://open.bigmodel.cn/api/paas/v4", APIKey: "secret", Effort: "low", StructuredOutput: "json_object", Models: []string{"model-c"}},
 				{Provider: "ark", BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: "secret", Effort: "low", StructuredOutput: "json_object", Models: []string{"model-d"}},
 			},
+			wantErr: "",
 		},
 		{
 			name: "a declared effort overrides the default, and an empty one clears it",
@@ -71,6 +73,7 @@ LOOM_LIVE_ARK_EFFORT=
 				{Provider: "deepseek", BaseURL: "https://api.deepseek.com/v1", APIKey: "secret", Effort: "xhigh", StructuredOutput: "json_object", Models: []string{"model-a"}},
 				{Provider: "ark", BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: "secret", Effort: "", StructuredOutput: "json_object", Models: []string{"model-d"}},
 			},
+			wantErr: "",
 		},
 		{
 			name: "comments, blank lines, quoted values, and '=' inside a value survive parsing",
@@ -90,11 +93,13 @@ LOOM_LIVE_DEEPSEEK_MODELS=model-a,
 				StructuredOutput: "json_object",
 				Models:           []string{"model-a"},
 			}},
+			wantErr: "",
 		},
 		{
 			name:    "a block that names no provider to run is an error",
 			file:    "LOOM_LIVE_DEEPSEEK_MODELS=model-a\n",
 			wantErr: "LOOM_LIVE_PROVIDERS names no provider",
+			want:    nil,
 		},
 		{
 			name: "a provider name that is not a provider is an error",
@@ -105,6 +110,7 @@ LOOM_LIVE_DEEPSEK_KEY=secret
 LOOM_LIVE_DEEPSEK_MODELS=model-a
 `,
 			wantErr: "is not a provider",
+			want:    nil,
 		},
 		{
 			name: "a missing key is an error",
@@ -114,6 +120,7 @@ LOOM_LIVE_DEEPSEEK_URL=https://api.deepseek.com/v1
 LOOM_LIVE_DEEPSEEK_MODELS=model-a
 `,
 			wantErr: "LOOM_LIVE_DEEPSEEK_KEY is empty",
+			want:    nil,
 		},
 		{
 			name: "a missing endpoint is an error",
@@ -123,6 +130,7 @@ LOOM_LIVE_DEEPSEEK_KEY=secret
 LOOM_LIVE_DEEPSEEK_MODELS=model-a
 `,
 			wantErr: "LOOM_LIVE_DEEPSEEK_URL is empty",
+			want:    nil,
 		},
 		{
 			name: "an endpoint that is not http is an error",
@@ -133,6 +141,7 @@ LOOM_LIVE_DEEPSEEK_KEY=secret
 LOOM_LIVE_DEEPSEEK_MODELS=model-a
 `,
 			wantErr: "want an http(s) endpoint",
+			want:    nil,
 		},
 		{
 			name: "a block with no model is an error",
@@ -143,6 +152,7 @@ LOOM_LIVE_DEEPSEEK_KEY=secret
 LOOM_LIVE_DEEPSEEK_MODELS=,
 `,
 			wantErr: "LOOM_LIVE_DEEPSEEK_MODELS names no model",
+			want:    nil,
 		},
 		{
 			name: "a declared structured-output mode is read, and a wrong one is an error",
@@ -158,6 +168,7 @@ LOOM_LIVE_OPENROUTER_MODELS=model-e
 LOOM_LIVE_OPENROUTER_STRUCTURED_OUTPUT=json
 `,
 			wantErr: "LOOM_LIVE_OPENROUTER_STRUCTURED_OUTPUT",
+			want:    nil,
 		},
 		{
 			name: "an unset structured-output variable arrives empty and means the default",
@@ -172,6 +183,7 @@ LOOM_LIVE_DEEPSEEK_STRUCTURED_OUTPUT=
 				Provider: "deepseek", BaseURL: "https://api.deepseek.com/v1",
 				APIKey: "secret", Effort: "low", StructuredOutput: "json_object", Models: []string{"model-a"},
 			}},
+			wantErr: "",
 		},
 		{
 			name: "json_schema reaches the block it was declared for",
@@ -186,6 +198,7 @@ LOOM_LIVE_ARK_STRUCTURED_OUTPUT=json_schema
 				Provider: "ark", BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
 				APIKey: "secret", Effort: "low", StructuredOutput: "json_schema", Models: []string{"model-d"},
 			}},
+			wantErr: "",
 		},
 		{
 			name: "an effort that is not a token is an error",
@@ -197,6 +210,7 @@ LOOM_LIVE_DEEPSEEK_MODELS=model-a
 LOOM_LIVE_DEEPSEEK_EFFORT="extra high"
 `,
 			wantErr: "LOOM_LIVE_DEEPSEEK_EFFORT",
+			want:    nil,
 		},
 		{
 			name: "a line that is not KEY=VALUE is an error that names its line",
@@ -205,6 +219,7 @@ LOOM_LIVE_PROVIDERS=deepseek
 oops
 `,
 			wantErr: "env:3: expected KEY=VALUE",
+			want:    nil,
 		},
 	}
 	for _, test := range tests {
@@ -248,35 +263,47 @@ func TestLiveModelListsAreNotFilledIn(t *testing.T) {
 	t.Parallel()
 	t.Run("the example leaves the models empty", func(t *testing.T) {
 		t.Parallel()
-		declared := 0
-		for _, line := range assignmentLines(t, "../live.env.example") {
-			if !strings.HasSuffix(line.key, "_MODELS") {
-				continue
-			}
-			declared++
-			if line.value != "" {
-				t.Errorf("../live.env.example:%d: %s = %q names a model; the example shows the shape of the configuration and leaves the choice to the operator",
-					line.number, line.key, line.value)
-			}
-		}
-		if declared == 0 {
-			t.Errorf("../live.env.example declares no *_MODELS, so it does not show the shape of the configuration")
-		}
+		checkExampleModelsEmpty(t, "../live.env.example")
 	})
 	t.Run("the documentation shows a placeholder", func(t *testing.T) {
 		t.Parallel()
 		for _, path := range []string{"../README.md", "../README.zh-CN.md"} {
-			for _, line := range assignmentLines(t, path) {
-				if !strings.HasSuffix(line.key, "_MODELS") {
-					continue
-				}
-				if !strings.Contains(line.value, "<") || !strings.Contains(line.value, ">") {
-					t.Errorf("%s:%d: %s = %q shows a model; documentation shows the shape of the configuration with a placeholder",
-						path, line.number, line.key, line.value)
-				}
-			}
+			checkDocumentedModelsArePlaceholders(t, path)
 		}
 	})
+}
+
+// checkExampleModelsEmpty fails if the example file at path names a model or declares no *_MODELS.
+func checkExampleModelsEmpty(t *testing.T, path string) {
+	t.Helper()
+	declared := 0
+	for _, line := range assignmentLines(t, path) {
+		if !strings.HasSuffix(line.key, "_MODELS") {
+			continue
+		}
+		declared++
+		if line.value != "" {
+			t.Errorf("%s:%d: %s = %q names a model; the example shows the shape of the configuration and leaves the choice to the operator",
+				path, line.number, line.key, line.value)
+		}
+	}
+	if declared == 0 {
+		t.Errorf("%s declares no *_MODELS, so it does not show the shape of the configuration", path)
+	}
+}
+
+// checkDocumentedModelsArePlaceholders fails if a *_MODELS line in path shows a model instead of a placeholder.
+func checkDocumentedModelsArePlaceholders(t *testing.T, path string) {
+	t.Helper()
+	for _, line := range assignmentLines(t, path) {
+		if !strings.HasSuffix(line.key, "_MODELS") {
+			continue
+		}
+		if !strings.Contains(line.value, "<") || !strings.Contains(line.value, ">") {
+			t.Errorf("%s:%d: %s = %q shows a model; documentation shows the shape of the configuration with a placeholder",
+				path, line.number, line.key, line.value)
+		}
+	}
 }
 
 // assignment is one KEY=VALUE line of a documentation or example file.

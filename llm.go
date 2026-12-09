@@ -3,6 +3,7 @@ package loom
 import (
 	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -47,13 +48,13 @@ type ContentPart struct {
 
 // TextPart builds a text part.
 func TextPart(text string) ContentPart {
-	return ContentPart{Type: ContentText, Text: text}
+	return ContentPart{Type: ContentText, Text: text, ImageURL: "", ImageDetail: ""}
 }
 
 // ImagePart builds an image part. detail goes to the provider as given and is left out when
 // it is empty; see ContentPart.ImageDetail.
 func ImagePart(url, detail string) ContentPart {
-	return ContentPart{Type: ContentImage, ImageURL: url, ImageDetail: detail}
+	return ContentPart{Type: ContentImage, ImageURL: url, ImageDetail: detail, Text: ""}
 }
 
 // TextOf returns the text of parts: every text part's Text, in order, with nothing added
@@ -330,48 +331,8 @@ type ResolvedReasoning struct {
 // declaration. This check catches the
 // out-of-bounds request written by hand, bypassing ChatStructured.
 func CheckRequestAgainstCapabilities(caps ModelCapabilities, req ChatRequest) error {
-	if req.StructuredOutput != nil {
-		switch req.StructuredOutput.Mode {
-		case StructuredOutputJSONSchema:
-			switch caps.StructuredOutput {
-			case StructuredOutputJSONSchema:
-				// supported
-			case StructuredOutputUnsupported:
-				// capability undeclared; pass through
-			case StructuredOutputNone, StructuredOutputJSONObject:
-				return fmt.Errorf("loom: model declares structured_output=%q, which does not support json_schema", caps.StructuredOutput)
-			default:
-				return fmt.Errorf("loom: unknown structured output capability %q", caps.StructuredOutput)
-			}
-		case StructuredOutputJSONObject:
-			switch caps.StructuredOutput {
-			case StructuredOutputJSONObject, StructuredOutputJSONSchema:
-				// supported
-			case StructuredOutputUnsupported:
-				// capability undeclared; pass through
-			case StructuredOutputNone:
-				return fmt.Errorf("loom: model declares structured_output=none, which does not support json_object")
-			default:
-				return fmt.Errorf("loom: unknown structured output capability %q", caps.StructuredOutput)
-			}
-		case StructuredOutputUnsupported:
-			// the request asks for no structured output, so nothing to check
-		case StructuredOutputNone:
-			return fmt.Errorf("loom: StructuredOutput.Mode may not be %q; none is reserved for capability declarations", req.StructuredOutput.Mode)
-		default:
-			return fmt.Errorf("loom: unknown StructuredOutput.Mode %q", req.StructuredOutput.Mode)
-		}
-	} else if req.ResponseFormat == ResponseFormatJSONObject {
-		switch caps.StructuredOutput {
-		case StructuredOutputJSONObject, StructuredOutputJSONSchema:
-			// supported
-		case StructuredOutputUnsupported:
-			// capability undeclared; pass through
-		case StructuredOutputNone:
-			return fmt.Errorf("loom: model declares structured_output=none, which does not support response_format=json_object")
-		default:
-			return fmt.Errorf("loom: unknown structured output capability %q", caps.StructuredOutput)
-		}
+	if err := checkStructuredOutputCapability(caps, req); err != nil {
+		return err
 	}
 
 	if req.MaxTokens != nil && *req.MaxTokens > 0 &&
@@ -379,10 +340,63 @@ func CheckRequestAgainstCapabilities(caps ModelCapabilities, req ChatRequest) er
 		return fmt.Errorf("loom: MaxTokens=%d exceeds the output limit of %d the model declared", *req.MaxTokens, caps.MaxOutputTokens)
 	}
 
-	// Image input is refused here, before anything is sent: a model that cannot read the
-	// image, or a message that cannot carry it, would otherwise fail at the provider or lose
-	// the image on the way.
-	for i, m := range req.Messages {
+	return checkImageParts(caps, req.Messages)
+}
+
+// checkStructuredOutputCapability checks the requested structured output or
+// response format against the declared structured output capability.
+func checkStructuredOutputCapability(caps ModelCapabilities, req ChatRequest) error {
+	if req.StructuredOutput == nil {
+		if req.ResponseFormat == ResponseFormatJSONObject {
+			return checkJSONObjectCapability(caps, "loom: model declares structured_output=none, which does not support response_format=json_object")
+		}
+		return nil
+	}
+	switch req.StructuredOutput.Mode {
+	case StructuredOutputJSONSchema:
+		switch caps.StructuredOutput {
+		case StructuredOutputJSONSchema:
+			// supported
+		case StructuredOutputUnsupported:
+			// capability undeclared; pass through
+		case StructuredOutputNone, StructuredOutputJSONObject:
+			return fmt.Errorf("loom: model declares structured_output=%q, which does not support json_schema", caps.StructuredOutput)
+		default:
+			return fmt.Errorf("loom: unknown structured output capability %q", caps.StructuredOutput)
+		}
+	case StructuredOutputJSONObject:
+		return checkJSONObjectCapability(caps, "loom: model declares structured_output=none, which does not support json_object")
+	case StructuredOutputUnsupported:
+		// the request asks for no structured output, so nothing to check
+	case StructuredOutputNone:
+		return fmt.Errorf("loom: StructuredOutput.Mode may not be %q; none is reserved for capability declarations", req.StructuredOutput.Mode)
+	default:
+		return fmt.Errorf("loom: unknown StructuredOutput.Mode %q", req.StructuredOutput.Mode)
+	}
+	return nil
+}
+
+// checkJSONObjectCapability checks a JSON object request against the declared
+// capability; noneMessage is the error for a model that declares none.
+func checkJSONObjectCapability(caps ModelCapabilities, noneMessage string) error {
+	switch caps.StructuredOutput {
+	case StructuredOutputJSONObject, StructuredOutputJSONSchema:
+		// supported
+	case StructuredOutputUnsupported:
+		// capability undeclared; pass through
+	case StructuredOutputNone:
+		return errors.New(noneMessage)
+	default:
+		return fmt.Errorf("loom: unknown structured output capability %q", caps.StructuredOutput)
+	}
+	return nil
+}
+
+// checkImageParts refuses image input before anything is sent: a model that
+// cannot read the image, or a message that cannot carry it, would otherwise fail
+// at the provider or lose the image on the way.
+func checkImageParts(caps ModelCapabilities, messages []Message) error {
+	for i, m := range messages {
 		for _, part := range m.Parts {
 			if part.Type != ContentImage {
 				continue
@@ -460,13 +474,13 @@ func ResolveReasoning(caps ModelCapabilities, r Reasoning) (ResolvedReasoning, e
 		switch caps.Reasoning {
 		case ReasoningSupportNone:
 			// the model has no reasoning, so send no parameters
-			return ResolvedReasoning{Send: ReasoningSendOmit}, nil
+			return ResolvedReasoning{Send: ReasoningSendOmit, Effort: ""}, nil
 		case ReasoningSupportAlwaysOn:
 			return ResolvedReasoning{}, fmt.Errorf("loom: this model cannot turn reasoning off (reasoning_support=always_on)")
 		case ReasoningSupportToggleable, ReasoningSupportToggleableDefaultOn,
 			ReasoningSupportToggleableDefaultOff,
 			"":
-			return ResolvedReasoning{Send: ReasoningSendDisabled}, nil
+			return ResolvedReasoning{Send: ReasoningSendDisabled, Effort: ""}, nil
 		default:
 			return ResolvedReasoning{}, fmt.Errorf("loom: unknown reasoning_support %q", caps.Reasoning)
 		}
@@ -581,6 +595,8 @@ type Chunk struct {
 //	    if ch == nil { continue } // providers occasionally send an empty frame
 //	    // handle ch
 //	}
+//
+//nolint:revive,godoclint,staticcheck // the doc text is kept verbatim so go doc output does not change
 type Stream interface {
 	// Recv returns the next chunk, or io.EOF once the stream ends naturally. It may
 	// return (nil, nil) for an uninformative empty frame, which the caller skips.

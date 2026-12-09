@@ -78,7 +78,7 @@ func Evaluate(_ context.Context, expression string) (string, error) {
 			LoadBindsGlobally: false,
 			Recursion:         false,
 		},
-		&starlark.Thread{Name: ToolName},
+		&starlark.Thread{Name: ToolName, Print: nil, Load: nil, OnMaxSteps: nil, Steps: 0},
 		"expression",
 		expression,
 		starlark.StringDict{"math": math.Module},

@@ -21,13 +21,7 @@ func NormalizeURL(raw string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		if scheme, rest, ok := splitNonHTTPURI(raw); ok {
-			if fragment := strings.IndexByte(rest, '#'); fragment >= 0 {
-				rest = rest[:fragment]
-			}
-			return strings.ToLower(scheme) + ":" + rest, nil
-		}
-		return "", fmt.Errorf("%w: %q", ErrInvalidURL, raw)
+		return normalizeUnparsedURI(raw)
 	}
 	if strings.TrimSpace(u.Scheme) == "" {
 		return "", fmt.Errorf("%w: %q", ErrInvalidURL, raw)
@@ -35,23 +29,8 @@ func NormalizeURL(raw string) (string, error) {
 	u.Scheme = strings.ToLower(u.Scheme)
 	u.Fragment = ""
 	if u.Scheme == "http" || u.Scheme == "https" {
-		if u.Host == "" || u.Hostname() == "" || u.User != nil {
-			return "", fmt.Errorf("%w: absolute HTTP(S) URL required: %q", ErrInvalidURL, raw)
-		}
-		host := strings.ToLower(u.Hostname())
-		port := u.Port()
-		if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
-			port = ""
-		}
-		if strings.Contains(host, ":") {
-			host = "[" + host + "]"
-		}
-		if port != "" {
-			host = net.JoinHostPort(strings.Trim(host, "[]"), port)
-		}
-		u.Host = host
-		if u.Path == "/" {
-			u.Path = ""
+		if normalizeErr := normalizeHTTPURL(u, raw); normalizeErr != nil {
+			return "", normalizeErr
 		}
 	} else if u.Host != "" {
 		u.Host = strings.ToLower(u.Host)
@@ -61,6 +40,43 @@ func NormalizeURL(raw string) (string, error) {
 		return "", fmt.Errorf("%w: %q", ErrInvalidURL, raw)
 	}
 	return key, nil
+}
+
+// normalizeUnparsedURI keeps a non-HTTP URI that net/url cannot parse,
+// lowercasing its scheme and dropping its fragment.
+func normalizeUnparsedURI(raw string) (string, error) {
+	scheme, rest, ok := splitNonHTTPURI(raw)
+	if !ok {
+		return "", fmt.Errorf("%w: %q", ErrInvalidURL, raw)
+	}
+	if fragment := strings.IndexByte(rest, '#'); fragment >= 0 {
+		rest = rest[:fragment]
+	}
+	return strings.ToLower(scheme) + ":" + rest, nil
+}
+
+// normalizeHTTPURL lowercases the host, removes the default port and treats an
+// empty path and "/" as equivalent.
+func normalizeHTTPURL(u *url.URL, raw string) error {
+	if u.Host == "" || u.Hostname() == "" || u.User != nil {
+		return fmt.Errorf("%w: absolute HTTP(S) URL required: %q", ErrInvalidURL, raw)
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host = net.JoinHostPort(strings.Trim(host, "[]"), port)
+	}
+	u.Host = host
+	if u.Path == "/" {
+		u.Path = ""
+	}
+	return nil
 }
 
 // Domain returns a display-oriented hostname for a normalized source URL.
@@ -78,12 +94,12 @@ func Domain(raw string) string {
 	return strings.ToLower(u.Scheme)
 }
 
-func splitNonHTTPURI(raw string) (scheme, rest string, ok bool) {
+func splitNonHTTPURI(raw string) (string, string, bool) {
 	colon := strings.IndexByte(raw, ':')
 	if colon <= 0 {
 		return "", "", false
 	}
-	scheme = raw[:colon]
+	scheme := raw[:colon]
 	if strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https") || !validScheme(scheme) {
 		return "", "", false
 	}

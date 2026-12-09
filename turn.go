@@ -51,6 +51,8 @@ type CloseCode string
 
 // Built-in CloseReason codes. Hosts may pass additional failure codes to Fail;
 // their persistence and protocol mappings remain the host's responsibility.
+//
+//nolint:godoclint // the outcome labels inside the block group the codes; they are not doc comments
 const (
 	// completed
 	CloseCodeFinalAnswer CloseCode = "final_answer" // the handler wrote a final_answer

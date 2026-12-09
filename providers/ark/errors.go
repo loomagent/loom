@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/loomagent/loom"
 	arkmodel "github.com/volcengine/volcengine-go-sdk/service/arkruntime/model"
+
+	"github.com/loomagent/loom"
 )
 
 // Ark's business code is authoritative; a phrase in Message is not. A dot

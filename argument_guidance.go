@@ -52,7 +52,7 @@ func examplePath(path string, index int) string {
 // does not satisfy its own schema is an authoring mistake worth failing on,
 // while an example the framework assembled on its own is best-effort and may
 // simply be dropped.
-func buildSchemaExample(schema *Schema) (example any, complete, declared bool) {
+func buildSchemaExample(schema *Schema) (any, bool, bool) {
 	if schema == nil {
 		return nil, false, false
 	}
@@ -63,6 +63,7 @@ func buildSchemaExample(schema *Schema) (example any, complete, declared bool) {
 		return nil, false, false
 	}
 	object := make(map[string]any)
+	declared := false
 	for _, name := range schema.PropertyNames() {
 		property := schema.Properties[name]
 		value, ok, propertyDeclared := buildSchemaExample(property)

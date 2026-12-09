@@ -29,7 +29,7 @@ type PublicKey string
 //
 // Build one with Fail at the boundary that knows all three, and read it
 // back with FailureOf, which finds the outermost FailureError through any
-// number of fmt.Errorf("%w") wrappings.
+// number of [fmt.Errorf]("%w") wrappings.
 type FailureError struct {
 	Model  string
 	Public PublicKey
@@ -46,14 +46,14 @@ func (e *FailureError) Error() string {
 	return e.Model
 }
 
-// Unwrap exposes Cause to errors.Is and errors.As.
+// Unwrap exposes Cause to [errors.Is] and [errors.As].
 func (e *FailureError) Unwrap() error { return e.Cause }
 
 // Fail wraps cause with the model-facing text and the public key; an empty key
 // declares no public outcome. A nil cause
 // is allowed for failures the product detects itself. The returned error
 // reports cause's text through Error, keeps cause reachable through
-// errors.Is/errors.As, and is found by FailureOf.
+// [errors.Is]/errors.As, and is found by FailureOf.
 func Fail(cause error, model string, public PublicKey) error {
 	return &FailureError{Model: model, Public: public, Cause: cause}
 }

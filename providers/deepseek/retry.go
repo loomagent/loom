@@ -14,7 +14,7 @@ import (
 )
 
 // classifier turns the errors the official SDK exposes into a loom.ErrorClass. An error
-// wrapped by a caller higher up is unwrapped to an *openai.Error through errors.As.
+// wrapped by a caller higher up is unwrapped to an *openai.Error through [errors.As].
 type classifier struct{}
 
 // Compile-time check, so a new ErrorClassifier field in the framework fails the build.
@@ -45,7 +45,7 @@ func (classifier) ClassifyError(err error) loom.ErrorClass {
 		switch apiErr.StatusCode {
 		case http.StatusTooManyRequests:
 			return loom.ErrorClassRateLimit
-		case 400, 401, 402, 403, 404:
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound:
 			return loom.ErrorClassPermanent
 		}
 		if apiErr.StatusCode >= 500 {

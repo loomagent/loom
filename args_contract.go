@@ -3,10 +3,9 @@ package loom
 import (
 	"context"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"strings"
-
-	jsonv2 "encoding/json/v2"
 
 	"github.com/loomagent/loom/internal/toolcontract"
 )
@@ -167,8 +166,8 @@ func (c *ArgsContract) DecodeContext(ctx context.Context, argumentsJSON string) 
 		return Args{}, newSchemaToolArgumentError(c.name, c.guidance, validationError)
 	}
 	var values map[string]jsontext.Value
-	if err := jsonv2.Unmarshal(raw, &values); err != nil {
-		return Args{}, newJSONToolArgumentError(c.name, c.guidance, err)
+	if unmarshalErr := jsonv2.Unmarshal(raw, &values); unmarshalErr != nil {
+		return Args{}, newJSONToolArgumentError(c.name, c.guidance, unmarshalErr)
 	}
 	args := Args{values: values, declared: c.declared, raw: raw}
 	// JSON Schema cannot express the exact bounds of a Go integer, so a value
@@ -202,6 +201,7 @@ func (c *ArgsContract) checkArgumentTypes(args Args) []ToolArgumentIssue {
 				Field:   spec.name,
 				Rule:    "type",
 				Message: quoteField(spec.name) + " must be " + spec.kind.decodeHint(),
+				Code:    "",
 			})
 		}
 	}
@@ -223,6 +223,8 @@ func (s *argSpec) decodeInto(raw jsontext.Value) error {
 		target = new(bool)
 	case argKindStrings:
 		target = new([]string)
+	default:
+		// Every declared kind has a case above; an unknown one decodes into nothing.
 	}
 	return readArgument(raw, target)
 }
@@ -302,50 +304,75 @@ func (b *argsBuilder) schema() *Schema {
 		Properties:           properties,
 		Required:             required,
 		AdditionalProperties: new(false),
+		ID:                   "",
+		Schema:               "",
+		PropertyOrder:        nil,
+		Items:                nil,
+		AllOf:                nil,
+		Enum:                 nil,
+		Const:                nil,
+		Format:               "",
+		Pattern:              "",
+		Minimum:              nil,
+		Maximum:              nil,
+		ExclusiveMinimum:     nil,
+		ExclusiveMaximum:     nil,
+		MinLength:            nil,
+		MaxLength:            nil,
+		MinItems:             nil,
+		MaxItems:             nil,
+		UniqueItems:          false,
+		Description:          "",
+		Examples:             nil,
+	}
+}
+
+// stringSchema fills property with the constraints of a string declaration.
+func (s *argSpec) stringSchema(property *Schema) {
+	property.Type = "string"
+	property.MinLength = s.minLength
+	property.MaxLength = s.maxLength
+	property.Enum = s.enum
+	property.Format = s.format
+	// A format is only worth advertising while something enforces it, so the shape
+	// check it projects stays on the property itself.
+	if pattern, ok := formatPattern(s.format); ok {
+		property.Pattern = pattern
+	}
+	// Every other pattern source becomes its own allOf branch. A property carries one
+	// pattern, so a value that is both a date and non-blank, or both a date and a
+	// shape the author pinned down, needs two branches rather than one keyword that
+	// quietly replaces the other.
+	var additional []string
+	if s.pattern != "" && s.pattern != property.Pattern {
+		additional = append(additional, s.pattern)
+	}
+	if s.notBlank {
+		additional = append(additional, notBlankPattern)
+	}
+	switch len(additional) {
+	case 0:
+		// The property's own pattern already says everything the author declared.
+	case 1:
+		if property.Pattern == "" {
+			property.Pattern = additional[0]
+			break
+		}
+		property.AllOf = []*Schema{{Pattern: additional[0], ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}}
+	default:
+		property.AllOf = make([]*Schema, 0, len(additional))
+		for _, pattern := range additional {
+			property.AllOf = append(property.AllOf, &Schema{Pattern: pattern, ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil})
+		}
 	}
 }
 
 // schema maps one declaration onto its JSON Schema property.
 func (s *argSpec) schema() *Schema {
-	property := &Schema{Description: s.description, Examples: s.examples}
+	property := &Schema{Description: s.description, Examples: s.examples, ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false}
 	switch s.kind {
 	case argKindString:
-		property.Type = "string"
-		property.MinLength = s.minLength
-		property.MaxLength = s.maxLength
-		property.Enum = s.enum
-		property.Format = s.format
-		// A format is only worth advertising while something enforces it, so the shape
-		// check it projects stays on the property itself.
-		if pattern, ok := formatPatterns[s.format]; ok {
-			property.Pattern = pattern
-		}
-		// Every other pattern source becomes its own allOf branch. A property carries one
-		// pattern, so a value that is both a date and non-blank, or both a date and a
-		// shape the author pinned down, needs two branches rather than one keyword that
-		// quietly replaces the other.
-		var additional []string
-		if s.pattern != "" && s.pattern != property.Pattern {
-			additional = append(additional, s.pattern)
-		}
-		if s.notBlank {
-			additional = append(additional, notBlankPattern)
-		}
-		switch len(additional) {
-		case 0:
-			// The property's own pattern already says everything the author declared.
-		case 1:
-			if property.Pattern == "" {
-				property.Pattern = additional[0]
-				break
-			}
-			property.AllOf = []*Schema{{Pattern: additional[0]}}
-		default:
-			property.AllOf = make([]*Schema, 0, len(additional))
-			for _, pattern := range additional {
-				property.AllOf = append(property.AllOf, &Schema{Pattern: pattern})
-			}
-		}
+		s.stringSchema(property)
 	case argKindUint:
 		property.Type = "integer"
 		// A non-negative argument must reject negatives in the schema; JSON
@@ -371,10 +398,12 @@ func (s *argSpec) schema() *Schema {
 		property.Type = "boolean"
 	case argKindStrings:
 		property.Type = "array"
-		property.Items = &Schema{Type: "string"}
+		property.Items = &Schema{Type: "string", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}
 		property.MinItems = s.minItems
 		property.MaxItems = s.maxItems
 		property.UniqueItems = s.uniqueItems
+	default:
+		// Every declared kind has a case above; an unknown one adds no type keyword.
 	}
 	return property
 }
@@ -383,7 +412,7 @@ func (s *argSpec) schema() *Schema {
 // Declared-argument contracts have no struct, so an assembled example is
 // validated against the schema alone.
 func buildArgsGuidance(schema *Schema) (argumentGuidance, error) {
-	guidance := argumentGuidance{built: true, expected: summarizeExpectedArguments(schema)}
+	guidance := argumentGuidance{built: true, expected: summarizeExpectedArguments(schema), example: ""}
 	if err := validateDeclaredExamples(schema, ""); err != nil {
 		return argumentGuidance{}, err
 	}

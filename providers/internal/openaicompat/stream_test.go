@@ -1,4 +1,4 @@
-package openaicompat
+package openaicompat_test
 
 import (
 	jsonv2 "encoding/json/v2"
@@ -10,6 +10,7 @@ import (
 	"github.com/openai/openai-go/v4/packages/respjson"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/providers/internal/openaicompat"
 )
 
 // finishReason is the smallest legal Provider mapping: everything the shared code needs.
@@ -50,6 +51,8 @@ func completion(t *testing.T, raw string) *openai.ChatCompletion {
 // a null or an object is not, and neither is a reason to fail the call over an optional
 // field.
 func TestReasoningContent(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct{ name, raw, want string }{
 		{"structured", `{"reasoning_content":"why"}`, "why"},
 		{"empty", `{"reasoning_content":""}`, ""},
@@ -59,7 +62,9 @@ func TestReasoningContent(t *testing.T) {
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := ReasoningContent(extraFields(t, testCase.raw)); got != testCase.want {
+			t.Parallel()
+
+			if got := openaicompat.ReasoningContent(extraFields(t, testCase.raw)); got != testCase.want {
 				t.Fatalf("ReasoningContent = %q, want %q", got, testCase.want)
 			}
 		})
@@ -69,6 +74,8 @@ func TestReasoningContent(t *testing.T) {
 // An upstream provider may pass the generic field through instead, so it is accepted as a
 // fallback — and only as a fallback, because the structured one is the vendor's own.
 func TestReasoningContentOrReasoning(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct{ name, raw, want string }{
 		{"structured wins", `{"reasoning_content":"structured","reasoning":"generic"}`, "structured"},
 		{"generic alone", `{"reasoning":"generic"}`, "generic"},
@@ -78,7 +85,9 @@ func TestReasoningContentOrReasoning(t *testing.T) {
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := ReasoningContentOrReasoning(extraFields(t, testCase.raw)); got != testCase.want {
+			t.Parallel()
+
+			if got := openaicompat.ReasoningContentOrReasoning(extraFields(t, testCase.raw)); got != testCase.want {
 				t.Fatalf("ReasoningContentOrReasoning = %q, want %q", got, testCase.want)
 			}
 		})
@@ -86,7 +95,9 @@ func TestReasoningContentOrReasoning(t *testing.T) {
 }
 
 func TestProviderResponse(t *testing.T) {
-	provider := Provider{FinishReason: finishReason}
+	t.Parallel()
+
+	provider := openaicompat.Provider{FinishReason: finishReason, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningField: "", ReasoningDetailsField: ""}
 	out := completion(t, `{
 		"model": "vendor-2026",
 		"choices": [{
@@ -120,7 +131,9 @@ func TestProviderResponse(t *testing.T) {
 // A response with nothing to read is an error rather than an empty answer, which would look
 // like a model that chose to say nothing.
 func TestProviderResponseRejectsWhatItCannotRead(t *testing.T) {
-	provider := Provider{FinishReason: finishReason}
+	t.Parallel()
+
+	provider := openaicompat.Provider{FinishReason: finishReason, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningField: "", ReasoningDetailsField: ""}
 	if _, err := provider.Response(nil); err == nil {
 		t.Fatal("a nil response must fail")
 	}
@@ -131,8 +144,10 @@ func TestProviderResponseRejectsWhatItCannotRead(t *testing.T) {
 
 // A provider that refuses a finish reason aborts the call instead of mapping it.
 func TestProviderResponseCanRefuseAFinishReason(t *testing.T) {
+	t.Parallel()
+
 	refused := errors.New("sensitive content")
-	provider := Provider{
+	provider := openaicompat.Provider{
 		FinishReason: finishReason,
 		CheckFinish: func(reason string) error {
 			if reason == "sensitive" {
@@ -140,13 +155,17 @@ func TestProviderResponseCanRefuseAFinishReason(t *testing.T) {
 			}
 			return nil
 		},
+		Reasoning:             nil,
+		NormalizeError:        nil,
+		ReasoningField:        "",
+		ReasoningDetailsField: "",
 	}
 	_, err := provider.Response(completion(t, `{"choices":[{"message":{"content":"x"},"finish_reason":"sensitive"}]}`))
 	if !errors.Is(err, refused) {
 		t.Fatalf("error = %v", err)
 	}
-	if _, err := provider.Response(completion(t, `{"choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}`)); err != nil {
-		t.Fatalf("an accepted finish reason failed: %v", err)
+	if _, responseErr := provider.Response(completion(t, `{"choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}`)); responseErr != nil {
+		t.Fatalf("an accepted finish reason failed: %v", responseErr)
 	}
 }
 
@@ -180,7 +199,7 @@ func chunk(t *testing.T, raw string) openai.ChatCompletionChunk {
 }
 
 // drain reads a stream to its end and returns everything it produced.
-func drain(t *testing.T, stream *Stream) (string, string, []loom.ToolCallDelta, loom.FinishReason, *loom.Usage, error) {
+func drain(t *testing.T, stream *openaicompat.Stream) (string, string, []loom.ToolCallDelta, loom.FinishReason, *loom.Usage, error) {
 	t.Helper()
 	var content, reasoning string
 	var calls []loom.ToolCallDelta
@@ -206,12 +225,14 @@ func drain(t *testing.T, stream *Stream) (string, string, []loom.ToolCallDelta, 
 // The frames a streamed call arrives in, mapped the same way for every provider on this wire
 // format.
 func TestStreamMapsChunks(t *testing.T) {
+	t.Parallel()
+
 	source := &scriptedSource{chunks: []openai.ChatCompletionChunk{
 		chunk(t, `{"model":"vendor-2026","choices":[{"index":0,"delta":{"content":"he","reasoning_content":"th"}}]}`),
 		chunk(t, `{"model":"vendor-2026","choices":[{"index":0,"delta":{"content":"llo","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`),
 		chunk(t, `{"model":"vendor-2026","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`),
-	}}
-	stream := (Provider{FinishReason: finishReason}).Stream(source)
+	}, index: 0, err: nil, closes: 0}
+	stream := (openaicompat.Provider{FinishReason: finishReason, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningField: "", ReasoningDetailsField: ""}).Stream(source)
 
 	content, reasoning, calls, finish, usage, err := drain(t, stream)
 	if !errors.Is(err, io.EOF) {
@@ -237,10 +258,12 @@ func TestStreamMapsChunks(t *testing.T) {
 // A stream that ends without a finish reason was cut off: reporting it as a clean end would
 // make a partial answer look complete.
 func TestStreamReportsATruncatedStream(t *testing.T) {
+	t.Parallel()
+
 	source := &scriptedSource{chunks: []openai.ChatCompletionChunk{
 		chunk(t, `{"choices":[{"index":0,"delta":{"content":"half"}}]}`),
-	}}
-	_, _, _, _, _, err := drain(t, (Provider{FinishReason: finishReason}).Stream(source))
+	}, index: 0, err: nil, closes: 0}
+	_, _, _, _, _, err := drain(t, (openaicompat.Provider{FinishReason: finishReason, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningField: "", ReasoningDetailsField: ""}).Stream(source))
 	if !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("end of truncated stream = %v", err)
 	}
@@ -249,30 +272,38 @@ func TestStreamReportsATruncatedStream(t *testing.T) {
 // A provider that reports its own error type has it translated, because that is what the
 // classifier above it reads.
 func TestStreamReportsAndNormalizesTheSourceError(t *testing.T) {
+	t.Parallel()
+
 	failure := errors.New("connection reset")
-	source := &scriptedSource{err: failure}
-	if _, _, _, _, _, err := drain(t, (Provider{FinishReason: finishReason}).Stream(source)); !errors.Is(err, failure) {
+	source := &scriptedSource{err: failure, chunks: nil, index: 0, closes: 0}
+	if _, _, _, _, _, err := drain(t, (openaicompat.Provider{FinishReason: finishReason, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningField: "", ReasoningDetailsField: ""}).Stream(source)); !errors.Is(err, failure) {
 		t.Fatalf("error = %v", err)
 	}
 
 	normalized := errors.New("normalized")
-	provider := Provider{
+	provider := openaicompat.Provider{
 		FinishReason: finishReason,
 		NormalizeError: func(error) error {
 			return normalized
 		},
+		Reasoning:             nil,
+		CheckFinish:           nil,
+		ReasoningField:        "",
+		ReasoningDetailsField: "",
 	}
-	if _, _, _, _, _, err := drain(t, provider.Stream(&scriptedSource{err: failure})); !errors.Is(err, normalized) {
+	if _, _, _, _, _, err := drain(t, provider.Stream(&scriptedSource{err: failure, chunks: nil, index: 0, closes: 0})); !errors.Is(err, normalized) {
 		t.Fatalf("normalized error = %v", err)
 	}
 }
 
 // Closing twice closes the source once, and a closed stream is at its end.
 func TestStreamClose(t *testing.T) {
+	t.Parallel()
+
 	source := &scriptedSource{chunks: []openai.ChatCompletionChunk{
 		chunk(t, `{"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":"stop"}]}`),
-	}}
-	stream := (Provider{FinishReason: finishReason}).Stream(source)
+	}, index: 0, err: nil, closes: 0}
+	stream := (openaicompat.Provider{FinishReason: finishReason, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningField: "", ReasoningDetailsField: ""}).Stream(source)
 	if _, err := stream.Recv(); err != nil {
 		t.Fatal(err)
 	}
@@ -292,11 +323,13 @@ func TestStreamClose(t *testing.T) {
 
 // A refused finish reason aborts the stream rather than being mapped and handed on.
 func TestStreamCanRefuseAFinishReason(t *testing.T) {
+	t.Parallel()
+
 	refused := errors.New("network error")
 	source := &scriptedSource{chunks: []openai.ChatCompletionChunk{
 		chunk(t, `{"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":"network_error"}]}`),
-	}}
-	provider := Provider{
+	}, index: 0, err: nil, closes: 0}
+	provider := openaicompat.Provider{
 		FinishReason: finishReason,
 		CheckFinish: func(reason string) error {
 			if reason == "network_error" {
@@ -304,6 +337,10 @@ func TestStreamCanRefuseAFinishReason(t *testing.T) {
 			}
 			return nil
 		},
+		Reasoning:             nil,
+		NormalizeError:        nil,
+		ReasoningField:        "",
+		ReasoningDetailsField: "",
 	}
 	stream := provider.Stream(source)
 	if _, err := stream.Recv(); !errors.Is(err, refused) {

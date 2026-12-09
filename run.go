@@ -134,7 +134,7 @@ func Run(ctx context.Context, h Handler, opts RunOptions) (*Turn, error) {
 
 	// Derive the final close reason
 	state.mu.Lock()
-	deriveCloseReason(state, ctx, handlerErr)
+	deriveCloseReason(ctx, state, handlerErr)
 	state.mu.Unlock()
 
 	// OTel: close the Turn, setting the span Status from the CloseReason and attaching the
@@ -166,10 +166,10 @@ func Run(ctx context.Context, h Handler, opts RunOptions) (*Turn, error) {
 // A strict sink failure outranks the seal because the write that failed may be the one that
 // persisted the final answer. Reporting that turn as completed would tell a strict caller the
 // answer is stored when it is not, which is the case strict mode exists for.
-func deriveCloseReason(state *turnState, ctx context.Context, handlerErr error) {
+func deriveCloseReason(ctx context.Context, state *turnState, handlerErr error) {
 	// A write interrupted by this run's cancellation is not a storage outage.
 	// Unrelated persistence failures still outrank every other close reason.
-	if state.sinkErr != nil && !(ctx.Err() != nil && errors.Is(state.sinkErr, ctx.Err())) {
+	if state.sinkErr != nil && (ctx.Err() == nil || !errors.Is(state.sinkErr, ctx.Err())) {
 		state.closeReason = &CloseReason{
 			Code:    CloseCodeAgentError,
 			Message: state.sinkErr.Error(),
@@ -185,8 +185,10 @@ func deriveCloseReason(state *turnState, ctx context.Context, handlerErr error) 
 		ctxCause := context.Cause(ctx)
 		if errors.Is(ctxErr, context.DeadlineExceeded) {
 			state.closeReason = &CloseReason{
-				Code:  CloseCodeTimeout,
-				Cause: ctxCause,
+				Code:    CloseCodeTimeout,
+				Cause:   ctxCause,
+				Message: "",
+				Public:  "",
 			}
 		} else {
 			state.closeReason = cancelCloseReason(closeCodeFromContextCancelCause(ctxCause), ctxCause)
@@ -208,7 +210,10 @@ func deriveCloseReason(state *turnState, ctx context.Context, handlerErr error) 
 	}
 	// handlerErr nil with no FinalAnswer → no_final_answer
 	state.closeReason = &CloseReason{
-		Code: CloseCodeNoFinal,
+		Code:    CloseCodeNoFinal,
+		Message: "",
+		Cause:   nil,
+		Public:  "",
 	}
 }
 
@@ -226,10 +231,15 @@ func validationFailedTurn(opts RunOptions, msg string) *Turn {
 		CloseReason: &CloseReason{
 			Code:    CloseCodeAgentError,
 			Message: msg,
+			Cause:   nil,
+			Public:  "",
 		},
 		Metadata:  opts.Metadata,
 		CreatedAt: now,
 		UpdatedAt: now,
+		Path:      "",
+		Items:     nil,
+		Usage:     Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
 	}
 }
 
@@ -300,7 +310,7 @@ func closeCodeFromCancelError(err error) CloseCode {
 }
 
 // closeCodeFromContextCancelCause names who cancelled the turn. Only a plain
-// context.Canceled counts as a user stop; a cause loom does not recognise is an
+// [context.Canceled] counts as a user stop; a cause loom does not recognise is an
 // internal error, so a new host-side cancel reason can never pass for a user stop.
 func closeCodeFromContextCancelCause(err error) CloseCode {
 	switch {
@@ -322,7 +332,7 @@ func closeCodeFromContextCancelCause(err error) CloseCode {
 // cancelCloseReason keeps the cause's text when a cancellation ends the turn as
 // failed, so the stored reason says what the host saw.
 func cancelCloseReason(code CloseCode, cause error) *CloseReason {
-	reason := &CloseReason{Code: code, Cause: cause, Public: failurePublic(cause)}
+	reason := &CloseReason{Code: code, Cause: cause, Public: failurePublic(cause), Message: ""}
 	if status, _ := StatusFromCloseCode(code); status == TurnStatusFailed && cause != nil {
 		reason.Message = cause.Error()
 	}

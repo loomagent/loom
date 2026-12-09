@@ -24,10 +24,10 @@ func readStrictJSON(input string) (jsontext.Value, error) {
 		return nil, err
 	}
 	raw = raw.Clone()
-	if _, err := decoder.ReadValue(); err == nil {
+	if _, readValueErr := decoder.ReadValue(); readValueErr == nil {
 		return nil, errMultipleJSONValues
-	} else if !errors.Is(err, io.EOF) {
-		return nil, err
+	} else if !errors.Is(readValueErr, io.EOF) {
+		return nil, readValueErr
 	}
 	return raw, nil
 }

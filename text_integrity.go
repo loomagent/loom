@@ -1,4 +1,6 @@
 // Text integrity diagnostics are observational: they never reject, repair, or retry output.
+//
+//nolint:revive,godoclint // a file comment that go doc already shows as package documentation; kept so the docs stay unchanged
 package loom
 
 import (
@@ -40,7 +42,7 @@ type textIntegrityObserverHolder struct{ observer TextIntegrityObserver }
 type textIntegrityObserverKey struct{}
 type textIntegrityCaptureKey struct{}
 
-var defaultTextIntegrityObserver atomic.Pointer[textIntegrityObserverHolder]
+var defaultTextIntegrityObserver atomic.Pointer[textIntegrityObserverHolder] //nolint:gochecknoglobals // SetTextIntegrityObserver installs a process-wide observer by design
 
 // SetTextIntegrityObserver installs the process-wide diagnostic observer; nil disables it.
 // Applications normally set this once at startup. Loom owns no logging/webhook service.
@@ -72,7 +74,7 @@ func beginTextIntegrity(ctx context.Context) (context.Context, *textIntegrityCap
 	if previous, _ := ctx.Value(textIntegrityCaptureKey{}).(*textIntegrityCapture); previous != nil && previous.invocation.InvocationID == invocation.InvocationID {
 		return ctx, nil
 	}
-	capture := &textIntegrityCapture{ctx: ctx, observer: observer, invocation: invocation, tools: make(map[int]*integrityTool)}
+	capture := &textIntegrityCapture{ctx: ctx, observer: observer, invocation: invocation, tools: make(map[int]*integrityTool), mu: sync.Mutex{}, done: false, finished: false, content: strings.Builder{}, reasoning: strings.Builder{}, details: nil, reportedModel: ""}
 	return context.WithValue(ctx, textIntegrityCaptureKey{}, capture), capture
 }
 
@@ -118,7 +120,7 @@ func (c *textIntegrityCapture) add(chunk *Chunk) {
 	for _, delta := range chunk.ToolCallDeltas {
 		tool := c.tools[delta.Index]
 		if tool == nil {
-			tool = &integrityTool{}
+			tool = &integrityTool{id: "", name: "", arguments: strings.Builder{}}
 			c.tools[delta.Index] = tool
 		}
 		if delta.ID != "" {
@@ -135,7 +137,7 @@ func (c *textIntegrityCapture) response(response *ChatResponse, partial bool) {
 	if response == nil {
 		return
 	}
-	base := TextIntegrityObservation{Invocation: c.invocation, Source: "model", Partial: partial, ReportedModel: response.Model}
+	base := TextIntegrityObservation{Invocation: c.invocation, Source: "model", Partial: partial, ReportedModel: response.Model, Field: "", Kind: "", ByteOffset: 0, Sample: "", ToolCallID: "", ToolName: "", ConversationID: "", ItemPath: ""}
 	report := integrityReporter(c.ctx, c.observer, base)
 	inspectIntegrityValue(response.Content, "content", partial, report)
 	inspectIntegrityValue(response.ReasoningContent, "reasoning_content", partial, report)
@@ -165,7 +167,7 @@ func (c *textIntegrityCapture) finish(interrupted *bool) {
 	if interrupted != nil {
 		partial = *interrupted
 	}
-	response := ChatResponse{Content: c.content.String(), ReasoningContent: c.reasoning.String(), Model: c.reportedModel}
+	response := ChatResponse{Content: c.content.String(), ReasoningContent: c.reasoning.String(), Model: c.reportedModel, ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}}
 	details := c.details
 	c.details = nil
 	indices := make([]int, 0, len(c.tools))
@@ -179,7 +181,7 @@ func (c *textIntegrityCapture) finish(interrupted *bool) {
 	}
 	c.mu.Unlock()
 	c.response(&response, partial)
-	report := integrityReporter(c.ctx, c.observer, TextIntegrityObservation{Invocation: c.invocation, Source: "model", Partial: partial, ReportedModel: response.Model})
+	report := integrityReporter(c.ctx, c.observer, TextIntegrityObservation{Invocation: c.invocation, Source: "model", Partial: partial, ReportedModel: response.Model, Field: "", Kind: "", ByteOffset: 0, Sample: "", ToolCallID: "", ToolName: "", ConversationID: "", ItemPath: ""})
 	for _, raw := range details {
 		inspectIntegrityValue(raw, "reasoning_details", partial, report)
 	}
@@ -187,6 +189,7 @@ func (c *textIntegrityCapture) finish(interrupted *bool) {
 
 type textIntegrityStream struct {
 	Stream
+
 	capture *textIntegrityCapture
 }
 
@@ -210,7 +213,7 @@ func observeItemIntegrity(ctx context.Context, conversationID string, item Item)
 	if observer == nil {
 		return
 	}
-	base := TextIntegrityObservation{Invocation: InvocationFromContext(ctx), Source: "runtime_item", ToolCallID: item.ToolCallID, ToolName: item.ToolName, ConversationID: conversationID, ItemPath: item.Path, Partial: item.Status != ItemStatusCompleted}
+	base := TextIntegrityObservation{Invocation: InvocationFromContext(ctx), Source: "runtime_item", ToolCallID: item.ToolCallID, ToolName: item.ToolName, ConversationID: conversationID, ItemPath: item.Path, Partial: item.Status != ItemStatusCompleted, Field: "", Kind: "", ByteOffset: 0, Sample: "", ReportedModel: ""}
 	if item.Kind == ItemKindToolResult {
 		base.Source = "tool_result"
 	}
@@ -243,7 +246,7 @@ func integrityReporter(ctx context.Context, observer TextIntegrityObserver, base
 		func() {
 			defer func() {
 				if recover() != nil {
-					slog.WarnContext(ctx, "loom text integrity observer panicked")
+					slog.WarnContext(ctx, "loom text integrity observer panicked") //nolint:sloglint // a library has no logger of its own; the application configures the default
 				}
 			}()
 			observer(ctx, event)
@@ -306,12 +309,23 @@ func inspectIntegrityText(text, field string, partial bool, report func(string, 
 	}
 }
 
-// cp1252Specials maps the 27 characters CP1252 defines in 0x80-0x9F back to their bytes.
-var cp1252Specials = map[rune]byte{
-	'€': 0x80, '‚': 0x82, 'ƒ': 0x83, '„': 0x84, '…': 0x85, '†': 0x86, '‡': 0x87,
-	'ˆ': 0x88, '‰': 0x89, 'Š': 0x8A, '‹': 0x8B, 'Œ': 0x8C, 'Ž': 0x8E, '‘': 0x91,
-	'’': 0x92, '“': 0x93, '”': 0x94, '•': 0x95, '–': 0x96, '—': 0x97, '˜': 0x98,
-	'™': 0x99, 'š': 0x9A, '›': 0x9B, 'œ': 0x9C, 'ž': 0x9E, 'Ÿ': 0x9F,
+// cp1252High spells the CP1252 characters for bytes 0x80-0x9F in byte order; U+FFFD
+// marks the five bytes CP1252 leaves undefined.
+const cp1252High = "€\uFFFD‚ƒ„…†‡ˆ‰Š‹Œ\uFFFDŽ\uFFFD\uFFFD‘’“”•–—˜™š›œ\uFFFDžŸ"
+
+// cp1252Special maps the 27 characters CP1252 defines in 0x80-0x9F back to their bytes.
+func cp1252Special(r rune) (byte, bool) {
+	if r == utf8.RuneError {
+		return 0, false
+	}
+	value := byte(0x80)
+	for _, special := range cp1252High {
+		if special == r {
+			return value, true
+		}
+		value++
+	}
+	return 0, false
 }
 
 // mojibakeByte is one rune mapped back to the byte a CP1252/Latin-1 decoder consumed.
@@ -327,14 +341,14 @@ type mojibakeByte struct {
 func mojibakeBytes(text string) []mojibakeByte {
 	out := make([]mojibakeByte, 0, len(text))
 	for offset, r := range text {
-		b := mojibakeByte{offset: offset}
+		b := mojibakeByte{offset: offset, value: 0, wild: false, ok: false}
 		switch {
 		case r <= 0xFF: // ASCII and Latin-1, including C1 controls left by Latin-1 decoding
-			b.value, b.ok = byte(r), true
+			b.value, b.ok = byte(r), true //nolint:gosec // this case only admits r <= 0xFF
 		case r == utf8.RuneError:
 			b.wild, b.ok = true, true
 		default:
-			b.value, b.ok = cp1252Specials[r]
+			b.value, b.ok = cp1252Special(r)
 		}
 		out = append(out, b)
 	}

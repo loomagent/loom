@@ -100,7 +100,7 @@ func Build(cfg Config) (loom.ChatModel, error) {
 			policy = &copied
 		}
 		policy.AttemptLimiter = cfg.AttemptLimiter
-		policy.AttemptMeta = loom.AttemptMeta{QuotaKey: cfg.QuotaKey, QuotaLabel: cfg.QuotaLabel, Model: cfg.Model}
+		policy.AttemptMeta = loom.AttemptMeta{QuotaKey: cfg.QuotaKey, QuotaLabel: cfg.QuotaLabel, Model: cfg.Model, ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}}
 		retry = policy
 	}
 
@@ -144,6 +144,9 @@ func Build(cfg Config) (loom.ChatModel, error) {
 			Capabilities:   cfg.Capabilities,
 			RequestHeaders: cfg.RequestHeaders,
 		})
+	default:
+		// Unreachable: the provider was validated above and every valid one has a case.
+		return nil, fmt.Errorf("%w: %w: %q", ErrInvalidConfig, ErrInvalidProvider, cfg.Provider)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: build %s model: %w", ErrInvalidConfig, cfg.Provider, err)

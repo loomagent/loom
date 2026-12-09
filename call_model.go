@@ -89,7 +89,7 @@ func CallModel(
 	if model == nil {
 		return nil, errors.New("loom.CallModel: model must not be nil")
 	}
-	cfg := callModelConfig{}
+	cfg := callModelConfig{failover: nil, captureContent: false, requestForModel: nil}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
@@ -99,51 +99,72 @@ func CallModel(
 	ctx = WithCallScope(ctx, purpose)
 	current := model
 	for attemptNum := uint64(1); ; attemptNum++ {
-		callReq := req
-		if cfg.requestForModel != nil {
-			built, err := cfg.requestForModel(current)
-			if err != nil {
-				return nil, err
-			}
-			callReq = built
-		}
-		if err := ValidateChatRequest(callReq); err != nil {
-			return nil, LocalRequestError(err)
+		callReq, err := requestForCall(cfg, current, req)
+		if err != nil {
+			return nil, err
 		}
 		info := DescribeModel(current)
-		resp, err := callModelOnce(ctx, purpose, current, callReq, cfg.captureContent, info)
+		resp, callErr := callModelOnce(ctx, purpose, current, callReq, cfg.captureContent, info)
 		attempt := FailoverAttempt{
 			ModelInfo: info,
 			Attempt:   attemptNum,
 			Model:     current,
 			Request:   callReq,
 			Response:  resp,
-			Error:     err,
+			Error:     callErr,
 		}
 		if !shouldFailover(ctx, cfg.failover, attempt) {
-			return resp, err
+			return resp, callErr
 		}
-		if attemptNum >= internalFailoverAttemptLimit {
-			if err != nil {
-				return resp, fmt.Errorf("loom.CallModel: failover attempt limit reached after %d attempts: %w", attemptNum, err)
-			}
-			return resp, fmt.Errorf("loom.CallModel: failover attempt limit reached after %d attempts", attemptNum)
-		}
-		next, failoverErr := cfg.failover.GetFailoverModel(ctx, attempt)
-		if failoverErr != nil {
-			if err != nil {
-				return resp, errors.Join(err, fmt.Errorf("loom.CallModel: get failover model: %w", failoverErr))
-			}
-			return resp, fmt.Errorf("loom.CallModel: get failover model: %w", failoverErr)
-		}
-		if next == nil {
-			if err != nil {
-				return resp, errors.Join(err, errors.New("loom.CallModel: failover model must not be nil"))
-			}
-			return resp, errors.New("loom.CallModel: failover model must not be nil")
+		next, nextErr := nextFailoverModel(ctx, cfg.failover, attempt)
+		if nextErr != nil {
+			return resp, nextErr
 		}
 		current = next
 	}
+}
+
+// requestForCall builds and validates the request sent to model.
+func requestForCall(cfg callModelConfig, model ChatModel, req ChatRequest) (ChatRequest, error) {
+	callReq := req
+	if cfg.requestForModel != nil {
+		built, err := cfg.requestForModel(model)
+		if err != nil {
+			return ChatRequest{}, err
+		}
+		callReq = built
+	}
+	if err := ValidateChatRequest(callReq); err != nil {
+		return ChatRequest{}, LocalRequestError(err)
+	}
+	return callReq, nil
+}
+
+// nextFailoverModel returns the model for the attempt after a failed one, or
+// the error that ends the call, joined with the attempt's own error.
+func nextFailoverModel(ctx context.Context, failover *FailoverConfig, attempt FailoverAttempt) (ChatModel, error) {
+	err := attempt.Error
+	if attempt.Attempt >= internalFailoverAttemptLimit {
+		if err != nil {
+			return nil, fmt.Errorf("loom.CallModel: failover attempt limit reached after %d attempts: %w", attempt.Attempt, err)
+		}
+		return nil, fmt.Errorf("loom.CallModel: failover attempt limit reached after %d attempts", attempt.Attempt)
+	}
+	next, failoverErr := failover.GetFailoverModel(ctx, attempt)
+	if failoverErr != nil {
+		return nil, joinAttemptError(err, fmt.Errorf("loom.CallModel: get failover model: %w", failoverErr))
+	}
+	if next == nil {
+		return nil, joinAttemptError(err, errors.New("loom.CallModel: failover model must not be nil"))
+	}
+	return next, nil
+}
+
+func joinAttemptError(attemptErr, failure error) error {
+	if attemptErr != nil {
+		return errors.Join(attemptErr, failure)
+	}
+	return failure
 }
 
 func callModelOnce(ctx context.Context, purpose string, model ChatModel, req ChatRequest, captureContent bool, info ModelInfo) (*ChatResponse, error) {
