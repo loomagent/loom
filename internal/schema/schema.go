@@ -130,5 +130,7 @@ func (s Schema) MarshalJSON() ([]byte, error) {
 		return append([]byte(nil), s.external...), nil
 	}
 	type plain Schema
-	return jsonv2.Marshal(plain(s))
+	// Deterministic: properties is a map; provider prompt caches match byte-identical
+	// prefixes, so tool definitions must serialize the same way on every request.
+	return jsonv2.Marshal(plain(s), jsonv2.Deterministic(true))
 }
