@@ -518,7 +518,7 @@ type ChatRequest struct {
 
 	// Tools lists the tools this call may use; nil or empty exposes none. Tool
 	// implementations are not part of it: only ToolInfo metadata reaches the model.
-	Tools []*ToolInfo
+	Tools []ToolInfo
 
 	// ToolChoice is the tool-selection policy; nil means the provider default, which
 	// is Auto when Tools are present.

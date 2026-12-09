@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/codes"
 
@@ -14,7 +15,7 @@ import (
 func TestCancelledModelCallToolAndStepAreNotErrors(t *testing.T) {
 	rec := installRecorder(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	tool := loom.NewArgsTool(loom.MustArgsContract("slow"), "Slow.", func(ctx context.Context, _ loom.Args) (string, error) {
+	tool := loom.NewArgsTool(loom.MustArgsContract("slow"), "Slow.", time.Minute, func(ctx context.Context, _ loom.Args) (string, error) {
 		cancel()
 		return "", fmt.Errorf("search: %w", ctx.Err())
 	})

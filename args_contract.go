@@ -6,6 +6,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/loomagent/loom/internal/toolcontract"
 )
@@ -441,15 +442,17 @@ func buildArgsGuidance(schema *Schema) (argumentGuidance, error) {
 
 // NewArgsTool exposes a handler over a declared-argument contract. Arguments are
 // validated by the contract before the handler runs, so handlers operate on a
-// checked Args value.
-func NewArgsTool(contract *ArgsContract, description string, fn func(ctx context.Context, args Args) (string, error), options ...ToolOption) Tool {
+// checked Args value. The tool's name is the contract's; timeout is its per-call
+// limit, with the semantics of [Tool.Invoke]. It panics like [NewTool], and when
+// contract or fn is nil.
+func NewArgsTool(contract *ArgsContract, description string, timeout time.Duration, fn func(ctx context.Context, args Args) (string, error), options ...ToolOption) *Tool {
 	if contract == nil {
 		panic("loom: args tool contract is nil")
 	}
 	if fn == nil {
 		panic(fmt.Sprintf("loom: args tool %q invoke function is nil", contract.name))
 	}
-	return newTool(contract.name, description, contract.Schema(), func(ctx context.Context, argumentsJSON string) (string, error) {
+	return NewTool(contract.name, description, contract.Schema(), timeout, func(ctx context.Context, argumentsJSON string) (string, error) {
 		arguments, err := contract.DecodeContext(ctx, argumentsJSON)
 		if err != nil {
 			return "", err

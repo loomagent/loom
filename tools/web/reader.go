@@ -46,22 +46,41 @@ type Document struct {
 	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
+// DefaultReaderTimeout is the reader tool's per-call limit when
+// ReaderToolOptions.Timeout is zero. It is sized for loom's own WebReader,
+// providers/unifuncs, at its defaults: up to 4 attempts of 60s each, with at most
+// 30s between attempts (a Retry-After is capped there; plain backoff waits 1s,
+// 2s, 4s), comes to 330s, and the remaining 30s absorbs the client's
+// process-wide request spacing when many reads queue. A WebReader configured
+// with fewer retries or a shorter read timeout should set a tighter Timeout.
+const DefaultReaderTimeout = 6 * time.Minute
+
 // ReaderToolOptions configures NewReaderTool.
 type ReaderToolOptions struct {
 	Name        string
 	Description string
+	// Timeout is the tool's per-call limit; zero uses DefaultReaderTimeout. It must
+	// cover the WebReader's own retries, and the WebReader must honor ctx.
+	Timeout time.Duration
 }
 
 // NewReaderTool exposes WebReader as a Loom tool. It accepts only absolute HTTP(S)
 // URLs; network policy, authentication, caching, and persistence remain the
 // WebReader implementation's responsibility.
-func NewReaderTool(reader WebReader, options ReaderToolOptions) (loom.Tool, error) {
+func NewReaderTool(reader WebReader, options ReaderToolOptions) (*loom.Tool, error) {
 	if reader == nil {
 		return nil, errors.New("web: WebReader is required")
 	}
 	name := options.Name
 	if name == "" {
 		name = ToolNameReader
+	}
+	timeout := options.Timeout
+	if timeout < 0 {
+		return nil, fmt.Errorf("web: Timeout %s is negative", timeout)
+	}
+	if timeout == 0 {
+		timeout = DefaultReaderTimeout
 	}
 	description := strings.TrimSpace(options.Description)
 	if description == "" {
@@ -77,7 +96,7 @@ func NewReaderTool(reader WebReader, options ReaderToolOptions) (loom.Tool, erro
 	if err != nil {
 		return nil, err
 	}
-	return loom.NewArgsTool(contract, description, func(ctx context.Context, args loom.Args) (string, error) {
+	return loom.NewArgsTool(contract, description, timeout, func(ctx context.Context, args loom.Args) (string, error) {
 		return read(ctx, reader, strings.TrimSpace(urlArg.Get(args)))
 	}, loom.WithBillable()), nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -25,6 +26,9 @@ import (
 //	│   │                           CallModel                      gen_ai.span.kind=LLM
 //	│   └── execute_tool <name>     started by runOneTool          gen_ai.span.kind=TOOL
 //	└── ...
+//
+// A tool span carries the tool's per-call limit in loom.tool.timeout_ms; a call that
+// runs past it ends with gen_ai.tool.call.status=timeout and Status=Error.
 //
 // Attribute names follow the OpenTelemetry GenAI semantic conventions together with the
 // gen_ai.span.kind extension used by Alibaba Cloud's LLM trace model, so an OTLP backend
@@ -95,13 +99,14 @@ const (
 	attrGenAIToolCallID   = "gen_ai.tool.call.id"
 	attrGenAIToolArgs     = "gen_ai.tool.call.arguments"
 	attrGenAIToolResult   = "gen_ai.tool.call.result"
-	attrGenAIToolFinished = "gen_ai.tool.call.status" // "ok" / "failed"
+	attrGenAIToolFinished = "gen_ai.tool.call.status" // "ok" / "failed" / "timeout" / "cancelled"
 
 	// ===== Errors =====
 	attrErrorType    = "error.type"
 	attrErrorMessage = "error.message"
 
 	// ===== loom's own =====
+	attrLoomToolTimeout    = "loom.tool.timeout_ms" // the tool's per-call limit
 	attrLoomTurnIndex      = "loom.turn.index"
 	attrLoomTurnPath       = "loom.turn.path"
 	attrLoomConversationID = "loom.conversation.id"
@@ -320,8 +325,8 @@ func (s *tracedStream) Recv() (*Chunk, error) {
 // ===== Tool span =====
 
 // startToolSpan starts an execute_tool span for runOneTool, returning a ctx carrying
-// the span and the span itself.
-func startToolSpan(ctx context.Context, call ToolCall, info *ToolInfo, captureContent bool) (context.Context, trace.Span) {
+// the span and the span itself. tool is nil when the call names no registered tool.
+func startToolSpan(ctx context.Context, call ToolCall, tool *Tool, captureContent bool) (context.Context, trace.Span) {
 	attrs := []attribute.KeyValue{
 		attribute.String(attrGenAISpanKind, spanKindTool),
 		attribute.String(attrGenAIOperationName, genAIOpExecuteTool),
@@ -329,8 +334,11 @@ func startToolSpan(ctx context.Context, call ToolCall, info *ToolInfo, captureCo
 		attribute.String(attrGenAIToolType, "function"),
 		attribute.String(attrGenAIToolCallID, call.ID),
 	}
-	if info != nil && info.Description != "" {
-		attrs = append(attrs, attribute.String(attrGenAIToolDesc, info.Description))
+	if tool != nil {
+		if tool.cfg.description != "" {
+			attrs = append(attrs, attribute.String(attrGenAIToolDesc, tool.cfg.description))
+		}
+		attrs = append(attrs, attribute.Int64(attrLoomToolTimeout, tool.timeout.Milliseconds()))
 	}
 	if captureContent && call.Arguments != "" {
 		attrs = append(attrs, attribute.String(attrGenAIToolArgs, call.Arguments))
@@ -339,18 +347,22 @@ func startToolSpan(ctx context.Context, call ToolCall, info *ToolInfo, captureCo
 }
 
 // finalizeToolSpan closes a tool. A non-nil invokeErr sets Status=Error, records the
-// error, and marks tool.call.status="failed", unless it is a cancellation, which marks
-// "cancelled" and leaves the status Unset (see recordSpanOutcome); otherwise Status is Ok with
-// tool.call.status="ok". With captureContent the output is recorded either way, since a
-// failing tool may still have produced text the model sees.
+// error, and marks tool.call.status="failed", or "timeout" for a [ToolTimeoutError];
+// a cancellation instead marks "cancelled" and leaves the status Unset (see
+// recordSpanOutcome). Otherwise Status is Ok with tool.call.status="ok". With
+// captureContent the output is recorded either way, since a failing tool may still
+// have produced text the model sees.
 func finalizeToolSpan(span trace.Span, output string, captureContent bool, invokeErr error) {
 	if captureContent && output != "" {
 		span.SetAttributes(attribute.String(attrGenAIToolResult, output))
 	}
 	if invokeErr != nil {
-		if IsCancelError(invokeErr) {
+		switch {
+		case errors.Is(invokeErr, ErrToolTimeout):
+			span.SetAttributes(attribute.String(attrGenAIToolFinished, "timeout"))
+		case IsCancelError(invokeErr):
 			span.SetAttributes(attribute.String(attrGenAIToolFinished, "cancelled"))
-		} else {
+		default:
 			span.SetAttributes(attribute.String(attrGenAIToolFinished, "failed"))
 		}
 		recordSpanOutcome(span, invokeErr)
@@ -631,12 +643,9 @@ type otelToolDefinition struct {
 	Parameters  any    `json:"parameters,omitempty"`
 }
 
-func otelToolDefinitions(tools []*ToolInfo) []otelToolDefinition {
+func otelToolDefinitions(tools []ToolInfo) []otelToolDefinition {
 	out := make([]otelToolDefinition, 0, len(tools))
 	for _, t := range tools {
-		if t == nil {
-			continue
-		}
 		def := otelToolDefinition{Type: "function", Name: t.Name, Description: t.Description, Parameters: nil}
 		if t.Parameters != nil {
 			def.Parameters = t.Parameters

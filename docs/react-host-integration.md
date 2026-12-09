@@ -21,6 +21,11 @@ concurrency. Host adapters must not implement a second iteration loop.
 - `ExecuteTools` receives only allowed, budget-reserved calls and the current
   registry subset. It may schedule concurrently, but returns exactly one result
   per call in input order. The core validates result identity before history use.
+  Every tool's per-call limit and output truncation live in `loom.Tool.Invoke`,
+  so a scheduler that calls `Invoke` itself is bound by them exactly like
+  `loom.ExecuteToolCalls`; a timeout comes back as a `*loom.ToolTimeoutError` for
+  that call alone. A host that declares turns stalled must keep its stall window
+  longer than `Config.Tools.MaxTimeout()`.
 - `MaxTokens` applies to research and final requests alike.
 - Tools marked `EndsToolPhase` with `loom.WithEndsToolPhase()` own the terminal
   protocol: exclusive batch, free of research budgets, transition only on

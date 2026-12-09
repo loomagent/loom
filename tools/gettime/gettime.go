@@ -24,12 +24,38 @@ type Response struct {
 	LocalWeekday string `json:"localWeekday"`
 }
 
+// DefaultTimeout is the tool's per-call limit unless [WithTimeout] sets another.
+// Reading the clock is local and instant; the limit exists because every Loom
+// tool declares one.
+const DefaultTimeout = 10 * time.Second
+
+// Option configures [New].
+type Option func(*config)
+
+type config struct {
+	timeout time.Duration
+}
+
+// WithTimeout overrides [DefaultTimeout]. It panics when timeout is not positive.
+func WithTimeout(timeout time.Duration) Option {
+	if timeout <= 0 {
+		panic(fmt.Sprintf("gettime: timeout must be positive, got %s", timeout))
+	}
+	return func(c *config) { c.timeout = timeout }
+}
+
 // New constructs a time tool fixed to Asia/Shanghai (UTC+08:00). The tool has
 // no arguments so a model cannot silently change the application's timezone.
-func New() loom.Tool {
+func New(opts ...Option) *loom.Tool {
+	cfg := config{timeout: DefaultTimeout}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	description := "Get the current date and time. Local time is fixed to Asia/Shanghai (UTC+08:00). Returns UTC and local time in ISO 8601 format plus the weekday in English and Chinese."
 	contract := loom.MustArgsContract(ToolName)
-	return loom.NewArgsTool(contract, description, func(ctx context.Context, _ loom.Args) (string, error) {
+	return loom.NewArgsTool(contract, description, cfg.timeout, func(ctx context.Context, _ loom.Args) (string, error) {
 		return invoke(ctx)
 	})
 }

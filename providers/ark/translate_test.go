@@ -144,7 +144,7 @@ func TestTranslateToolChoice(t *testing.T) {
 		t.Helper()
 		m, recorder := wireModel(t, okReply)
 		req := userRequest()
-		req.Tools = []*loom.ToolInfo{{Name: "lookup", Description: "Look up.", Parameters: nil, Billable: false, EndsToolPhase: false}}
+		req.Tools = []loom.ToolInfo{{Name: "lookup", Description: "Look up.", Parameters: nil, Billable: false, EndsToolPhase: false}}
 		req.ToolChoice = choice
 		if _, err := m.Chat(t.Context(), req); err != nil {
 			t.Fatal(err)
@@ -213,8 +213,7 @@ func TestTranslateTools(t *testing.T) {
 
 	m, recorder := wireModel(t, okReply)
 	req := userRequest()
-	req.Tools = []*loom.ToolInfo{
-		nil,
+	req.Tools = []loom.ToolInfo{
 		{
 			Name:          "search",
 			Description:   "Search.",
@@ -229,7 +228,7 @@ func TestTranslateTools(t *testing.T) {
 	}
 	tools, _ := recorder.last(t)["tools"].([]any)
 	if len(tools) != 2 {
-		t.Fatalf("tools = %#v, want 2: a nil entry is skipped", tools)
+		t.Fatalf("tools = %#v, want 2", tools)
 	}
 	search, _ := tools[0].(map[string]any)
 	function, _ := search["function"].(map[string]any)
@@ -256,7 +255,7 @@ func TestTranslateToolsRejectsUnserializableSchema(t *testing.T) {
 
 	m, recorder := wireModel(t, okReply)
 	req := userRequest()
-	req.Tools = []*loom.ToolInfo{{
+	req.Tools = []loom.ToolInfo{{
 		Name:          "broken",
 		Description:   "",
 		Parameters:    &loom.Schema{Enum: []any{make(chan int)}, ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/react"
@@ -14,8 +15,8 @@ func TestUserHostSchedulerCannotExecuteHiddenOrOverBudgetTools(t *testing.T) {
 
 	// Given a visible lookup, a hidden tool and only one research reservation.
 	used := 0
-	tool := loom.NewArgsTool(loom.MustArgsContract("lookup"), "lookup", func(context.Context, loom.Args) (string, error) { used++; return "evidence", nil }, loom.WithBillable())
-	hidden := loom.NewArgsTool(loom.MustArgsContract("hidden"), "hidden", func(context.Context, loom.Args) (string, error) { t.Error("hidden tool ran"); return "", nil })
+	tool := loom.NewArgsTool(loom.MustArgsContract("lookup"), "lookup", time.Minute, func(context.Context, loom.Args) (string, error) { used++; return "evidence", nil }, loom.WithBillable())
+	hidden := loom.NewArgsTool(loom.MustArgsContract("hidden"), "hidden", time.Minute, func(context.Context, loom.Args) (string, error) { t.Error("hidden tool ran"); return "", nil })
 	m := &scriptedModel{responses: []*loom.ChatResponse{
 		{ToolCalls: []loom.ToolCall{{ID: "a", Name: "lookup", Arguments: ""}, {ID: "b", Name: "lookup", Arguments: ""}, {ID: "c", Name: "hidden", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
 		{Content: "answer", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
@@ -26,7 +27,7 @@ func TestUserHostSchedulerCannotExecuteHiddenOrOverBudgetTools(t *testing.T) {
 		// When a host scheduler executes through the public runtime.
 		result, err = react.Run(ctx, w, react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: m, Tools: loom.NewToolRegistry(tool, hidden), Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, MaxToolCalls: 1,
 			StepPolicies: []react.StepPolicy{react.StepPolicyFunc(func(_ context.Context, s react.State, p *react.StepPlan) error {
-				p.Tools = []*loom.ToolInfo{s.ToolInfos[0]}
+				p.Tools = []loom.ToolInfo{s.ToolInfos[0]}
 				return nil
 			})},
 			ExecuteTools: func(ctx context.Context, w loom.Writer, _ react.State, r *loom.ToolRegistry, calls []loom.ToolCall) ([]loom.ToolExecResult, error) {
@@ -78,7 +79,7 @@ func TestUserMalformedHostResultsFailWithoutDeliveringAnAnswer(t *testing.T) {
 			t.Parallel()
 
 			// Given an adapter returning incomplete or mismatched tool results.
-			tool := loom.NewArgsTool(loom.MustArgsContract("lookup"), "lookup", func(context.Context, loom.Args) (string, error) { return "ok", nil })
+			tool := loom.NewArgsTool(loom.MustArgsContract("lookup"), "lookup", time.Minute, func(context.Context, loom.Args) (string, error) { return "ok", nil })
 			m := &scriptedModel{responses: []*loom.ChatResponse{{ToolCalls: []loom.ToolCall{{ID: "a", Name: "lookup", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
 			turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 				_, err := react.Run(ctx, w, react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: m, Tools: loom.NewToolRegistry(tool), Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, ExecuteTools: func(context.Context, loom.Writer, react.State, *loom.ToolRegistry, []loom.ToolCall) ([]loom.ToolExecResult, error) {
@@ -106,7 +107,7 @@ func TestUserHostCallFailuresNeverCommitSuccess(t *testing.T) {
 
 			// Given an invalid host configuration or a failed dependency.
 			dependencyErr := errors.New("dependency unavailable")
-			tool := loom.NewArgsTool(loom.MustArgsContract("lookup"), "lookup", func(context.Context, loom.Args) (string, error) { return "ok", nil })
+			tool := loom.NewArgsTool(loom.MustArgsContract("lookup"), "lookup", time.Minute, func(context.Context, loom.Args) (string, error) { return "ok", nil })
 			m := &scriptedModel{responses: []*loom.ChatResponse{{ToolCalls: []loom.ToolCall{{ID: "a", Name: "lookup", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
 			cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: m, Tools: loom.NewToolRegistry(tool), Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 			switch kind {
@@ -124,7 +125,7 @@ func TestUserHostCallFailuresNeverCommitSuccess(t *testing.T) {
 				}
 			case "invalid_visible_tool":
 				cfg.StepPolicies = []react.StepPolicy{react.StepPolicyFunc(func(_ context.Context, _ react.State, p *react.StepPlan) error {
-					p.Tools = []*loom.ToolInfo{{Name: "missing", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}
+					p.Tools = []loom.ToolInfo{{Name: "missing", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}
 					return nil
 				})}
 			case "ambiguous_fallback":

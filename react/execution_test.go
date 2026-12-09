@@ -34,8 +34,8 @@ func TestToolBatchReservationPrecedesExecutionAndPreservesModelOrder(t *testing.
 	deadline, _ := ctx.Deadline()
 	var executed []string
 	var batches []react.ToolReservationBatch
-	tool := func(name string, options ...loom.ToolOption) loom.Tool {
-		return loom.NewArgsTool(loom.MustArgsContract(name), name, func(context.Context, loom.Args) (string, error) {
+	tool := func(name string, options ...loom.ToolOption) *loom.Tool {
+		return loom.NewArgsTool(loom.MustArgsContract(name), name, time.Minute, func(context.Context, loom.Args) (string, error) {
 			if len(batches) == 0 {
 				t.Fatal("tool ran before reservation")
 			}
@@ -130,8 +130,8 @@ func TestToolBatchReservationFailurePreventsAllAcceptedExecution(t *testing.T) {
 
 			failure := errors.New("reservation transaction unavailable")
 			executed, scheduled, reserved := 0, false, 0
-			tool := func(name string, options ...loom.ToolOption) loom.Tool {
-				return loom.NewArgsTool(loom.MustArgsContract(name), name, func(context.Context, loom.Args) (string, error) { executed++; return "ok", nil }, options...)
+			tool := func(name string, options ...loom.ToolOption) *loom.Tool {
+				return loom.NewArgsTool(loom.MustArgsContract(name), name, time.Minute, func(context.Context, loom.Args) (string, error) { executed++; return "ok", nil }, options...)
 			}
 			calls := []loom.ToolCall{{ID: "a", Name: "business", Arguments: ""}, {ID: "b", Name: "helper", Arguments: ""}}
 			if terminal {
@@ -167,8 +167,8 @@ func TestRefusedToolBatchesAreNotReserved(t *testing.T) {
 			t.Parallel()
 
 			used, reserved := 0, 0
-			business := loom.NewArgsTool(loom.MustArgsContract("business"), "business", func(context.Context, loom.Args) (string, error) { used++; return "ok", nil }, loom.WithBillable())
-			terminal := loom.NewArgsTool(loom.MustArgsContract("finish"), "finish", func(context.Context, loom.Args) (string, error) { t.Fatal("refused terminal ran"); return "", nil }, loom.WithEndsToolPhase())
+			business := loom.NewArgsTool(loom.MustArgsContract("business"), "business", time.Minute, func(context.Context, loom.Args) (string, error) { used++; return "ok", nil }, loom.WithBillable())
+			terminal := loom.NewArgsTool(loom.MustArgsContract("finish"), "finish", time.Minute, func(context.Context, loom.Args) (string, error) { t.Fatal("refused terminal ran"); return "", nil }, loom.WithEndsToolPhase())
 			cfg := react.Config{Model: &scriptedModel{responses: refusedBatchResponses(name), name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}, Tools: loom.NewToolRegistry(business, terminal), MaxToolCalls: 1,
 				Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, ReserveTools: func(context.Context, react.ToolReservationBatch) error { reserved++; return nil }, Messages: nil, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 			if name == "hidden" {
@@ -207,7 +207,7 @@ func onlyFinishStepPolicy() react.StepPolicy {
 	return react.StepPolicyFunc(func(_ context.Context, _ react.State, plan *react.StepPlan) error {
 		for _, info := range plan.Tools {
 			if info.Name == "finish" {
-				plan.Tools = []*loom.ToolInfo{info}
+				plan.Tools = []loom.ToolInfo{info}
 				break
 			}
 		}
@@ -219,7 +219,7 @@ func TestFailedExecutionKeepsItsRecordedReservation(t *testing.T) {
 	t.Parallel()
 
 	reserved, used := 0, 0
-	tool := loom.NewArgsTool(loom.MustArgsContract("business"), "business", func(context.Context, loom.Args) (string, error) {
+	tool := loom.NewArgsTool(loom.MustArgsContract("business"), "business", time.Minute, func(context.Context, loom.Args) (string, error) {
 		if reserved != 1 {
 			t.Fatal("execution preceded reservation")
 		}
@@ -255,7 +255,7 @@ func TestToolBatchSkippedWhenCancelLandsDuringReservation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	executed, scheduled := 0, false
-	tool := loom.NewArgsTool(loom.MustArgsContract("business"), "business", func(context.Context, loom.Args) (string, error) {
+	tool := loom.NewArgsTool(loom.MustArgsContract("business"), "business", time.Minute, func(context.Context, loom.Args) (string, error) {
 		executed++
 		return "ok", nil
 	})

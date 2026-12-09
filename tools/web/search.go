@@ -52,16 +52,27 @@ type SearchResult struct {
 	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
+// DefaultSearchTimeout is the search tool's per-call limit when
+// SearchToolOptions.Timeout is zero. It is sized for loom's own WebSearcher,
+// providers/serper, whose worst case is a single attempt bounded by its 30s HTTP
+// client timeout (it does not retry); the extra 15s lets serper's own, more
+// specific error surface first. A WebSearcher that retries sets a Timeout that
+// covers its whole retry schedule.
+const DefaultSearchTimeout = 45 * time.Second
+
 // SearchToolOptions configures NewSearchTool.
 type SearchToolOptions struct {
 	Name         string
 	Description  string
 	DefaultLimit int
 	MaxLimit     int
+	// Timeout is the tool's per-call limit; zero uses DefaultSearchTimeout. It must
+	// cover the WebSearcher's own retries, and the WebSearcher must honor ctx.
+	Timeout time.Duration
 }
 
 // NewSearchTool exposes WebSearcher as a Loom tool.
-func NewSearchTool(searcher WebSearcher, options SearchToolOptions) (loom.Tool, error) {
+func NewSearchTool(searcher WebSearcher, options SearchToolOptions) (*loom.Tool, error) {
 	if searcher == nil {
 		return nil, errors.New("web: WebSearcher is required")
 	}
@@ -76,6 +87,13 @@ func NewSearchTool(searcher WebSearcher, options SearchToolOptions) (loom.Tool, 
 	maxLimit := options.MaxLimit
 	if maxLimit <= 0 {
 		maxLimit = 20
+	}
+	timeout := options.Timeout
+	if timeout < 0 {
+		return nil, fmt.Errorf("web: Timeout %s is negative", timeout)
+	}
+	if timeout == 0 {
+		timeout = DefaultSearchTimeout
 	}
 	if defaultLimit > maxLimit {
 		return nil, fmt.Errorf("web: DefaultLimit %d exceeds MaxLimit %d", defaultLimit, maxLimit)
@@ -97,7 +115,7 @@ func NewSearchTool(searcher WebSearcher, options SearchToolOptions) (loom.Tool, 
 	if err != nil {
 		return nil, err
 	}
-	return loom.NewArgsTool(contract, description, func(ctx context.Context, args loom.Args) (string, error) {
+	return loom.NewArgsTool(contract, description, timeout, func(ctx context.Context, args loom.Args) (string, error) {
 		queryText := strings.TrimSpace(query.Get(args))
 		limitValue := int(limit.Get(args)) //nolint:gosec // the contract caps limit at maxLimit, an int
 		if limitValue == 0 {

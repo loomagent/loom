@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loomagent/loom"
 )
 
-func newVendorFailureTool() loom.Tool {
+func newVendorFailureTool() *loom.Tool {
 	return loom.NewArgsTool(loom.MustArgsContract("search"), "fails with provider details",
+		time.Minute,
 		func(context.Context, loom.Args) (string, error) {
 			return "", loom.Fail(
 				errVendorQuota,
@@ -94,7 +96,7 @@ func TestFailureItemError_EmptyTextsKeepRawError(t *testing.T) {
 // the tool_result item stores.
 func toolFailureItem(t *testing.T, err error) *loom.ItemError {
 	t.Helper()
-	tool := loom.NewArgsTool(loom.MustArgsContract("fail"), "Fails.", func(context.Context, loom.Args) (string, error) {
+	tool := loom.NewArgsTool(loom.MustArgsContract("fail"), "Fails.", time.Minute, func(context.Context, loom.Args) (string, error) {
 		return "", err
 	})
 	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
@@ -180,6 +182,7 @@ func TestExecuteToolCalls_InvalidArgumentsCode(t *testing.T) {
 	reg := loom.NewToolRegistry()
 	value := loom.String("value").Required().Desc("Value to echo back.")
 	_ = reg.Register(loom.NewArgsTool(loom.MustArgsContract("echo", value), "echo back",
+		time.Minute,
 		func(_ context.Context, args loom.Args) (string, error) {
 			return `{"got":"` + value.Get(args) + `"}`, nil
 		},
@@ -247,6 +250,7 @@ func TestExecuteToolCalls_WrappedArgumentErrorKeepsModelText(t *testing.T) {
 	}
 	reg := loom.NewToolRegistry()
 	_ = reg.Register(loom.NewArgsTool(loom.MustArgsContract("echo"), "echo back",
+		time.Minute,
 		func(context.Context, loom.Args) (string, error) {
 			return "", loom.Fail(argErr, "fix the arguments and call again",
 				loom.PublicKey("BAD_ARGUMENTS"))

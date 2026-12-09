@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loomagent/loom"
 )
@@ -517,20 +518,20 @@ func TestRunCapturesContentWhenAsked(t *testing.T) {
 func TestToolRegistrySubset(t *testing.T) {
 	t.Parallel()
 
-	first := loom.NewArgsTool(loom.MustArgsContract("first"), "First.", func(context.Context, loom.Args) (string, error) { return "1", nil })
-	second := loom.NewArgsTool(loom.MustArgsContract("second"), "Second.", func(context.Context, loom.Args) (string, error) { return "2", nil })
+	first := loom.NewArgsTool(loom.MustArgsContract("first"), "First.", time.Minute, func(context.Context, loom.Args) (string, error) { return "1", nil })
+	second := loom.NewArgsTool(loom.MustArgsContract("second"), "Second.", time.Minute, func(context.Context, loom.Args) (string, error) { return "2", nil })
 	registry := loom.NewToolRegistry(first, second)
 
 	subset, err := registry.Subset([]string{"second"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if infos, infoListErr := subset.InfoList(t.Context()); infoListErr != nil || len(infos) != 1 || infos[0].Name != "second" {
-		t.Fatalf("subset = %+v (%v)", infos, infoListErr)
+	if infos := subset.InfoList(); len(infos) != 1 || infos[0].Name != "second" {
+		t.Fatalf("subset = %+v", infos)
 	}
 	// The original is untouched.
-	if infos, infoListErr := registry.InfoList(t.Context()); infoListErr != nil || len(infos) != 2 {
-		t.Fatalf("registry = %+v (%v)", infos, infoListErr)
+	if infos := registry.InfoList(); len(infos) != 2 {
+		t.Fatalf("registry = %+v", infos)
 	}
 	if _, subsetErr := registry.Subset([]string{"missing"}); subsetErr == nil || !strings.Contains(subsetErr.Error(), `"missing"`) {
 		t.Fatalf("error = %v", subsetErr)
@@ -544,28 +545,25 @@ func TestToolOptions(t *testing.T) {
 
 	contract := loom.MustArgsContract("paid")
 	// A nil option is skipped rather than panicking on the way in.
-	tool := loom.NewArgsTool(contract, "Paid.", func(context.Context, loom.Args) (string, error) { return "ok", nil }, nil, loom.WithBillable())
-	info, err := tool.Info(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	tool := loom.NewArgsTool(contract, "Paid.", time.Minute, func(context.Context, loom.Args) (string, error) { return "ok", nil }, nil, loom.WithBillable())
+	info := tool.Info()
 	if !info.Billable || info.Name != "paid" || info.Parameters == nil {
 		t.Fatalf("info = %+v", info)
 	}
 }
 
 // A phase-ending tool must stay free: a budget could otherwise withhold the
-// only exit from the tool phase.
-func TestRegistryRejectsPhaseEndingBillableTool(t *testing.T) {
+// only exit from the tool phase. The combination cannot even be built.
+func TestPhaseEndingToolCannotBeBillable(t *testing.T) {
 	t.Parallel()
 
-	tool := loom.NewArgsTool(loom.MustArgsContract("finish"), "End research.",
+	defer func() {
+		if r := recover(); r == nil || !strings.Contains(fmt.Sprint(r), `phase-ending tool "finish" cannot be billable`) {
+			t.Fatalf("panic = %v", r)
+		}
+	}()
+	loom.NewArgsTool(loom.MustArgsContract("finish"), "End research.", time.Minute,
 		func(context.Context, loom.Args) (string, error) { return "ok", nil }, loom.WithEndsToolPhase(), loom.WithBillable())
-	var registry loom.ToolRegistry
-	err := registry.Register(tool)
-	if err == nil || !strings.Contains(err.Error(), `phase-ending tool "finish" cannot be billable`) {
-		t.Fatalf("err = %v", err)
-	}
 }
 
 // Providers put a schema into a json_schema parameter as a plain object, and the object form

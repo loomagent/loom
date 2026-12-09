@@ -120,13 +120,11 @@ func exerciseModel(t *testing.T, block liveBlock, model string) {
 	echo := loom.String("text").Required().Desc("The text to echo back.")
 	contract := loom.MustArgsContract("echo", echo)
 	registry := loom.NewToolRegistry(loom.NewArgsTool(contract, "Echo the given text.",
+		time.Minute,
 		func(_ context.Context, args loom.Args) (string, error) {
 			return fmt.Sprintf(`{"echoed":%q}`, echo.Get(args)), nil
 		}))
-	tools, err := registry.InfoList(ctx)
-	if err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
+	tools := registry.InfoList()
 	base := []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart(livePrompt)}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}
 	request := loom.ChatRequest{
 		Messages:         base,

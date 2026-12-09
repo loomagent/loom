@@ -141,13 +141,10 @@ func runOneTool(
 	}
 
 	// 3. invoke, then write the tool_result. The whole invoke runs inside the tool
-	// span, so any child span a tool starts nests below it; see the loomtools/*
-	// implementations
-	var toolInfo *ToolInfo
-	if info, infoErr := tool.Info(ctx); infoErr == nil {
-		toolInfo = info
-	}
-	toolCtx, toolSpan := startToolSpan(ctx, call, toolInfo, captureContent)
+	// span, so any child span a tool starts nests below it; see the tools/*
+	// implementations. Tool.Invoke itself enforces the per-call timeout and the
+	// output limit, so every path that runs a tool gets both.
+	toolCtx, toolSpan := startToolSpan(ctx, call, tool, captureContent)
 	output, invokeErr := tool.Invoke(toolCtx, call.Arguments)
 	finalizeToolSpan(toolSpan, output, captureContent, invokeErr)
 
@@ -158,22 +155,37 @@ func runOneTool(
 		Err:      nil,
 	}
 	if invokeErr != nil {
-		itemErr := failureItemError("tool_failed", invokeErr)
+		result.Err = toolItemError(invokeErr)
+	}
+	if err := w.WriteToolResult(ctx, label, result); err != nil {
+		return output, err
+	}
+	return output, invokeErr
+}
+
+// toolItemError classifies a failed tool call for the tool_result item.
+func toolItemError(invokeErr error) *ItemError {
+	itemErr := failureItemError("tool_failed", invokeErr)
+	switch {
+	case errors.Is(invokeErr, ErrToolTimeout):
+		// The call ran past the tool's own limit. The message is the timeout's own
+		// text, which tells the model how to carry on.
+		itemErr.Code = "tool_timeout"
+	case isToolArgumentError(invokeErr):
 		// Invalid arguments are the model's mistake rather than an infrastructure
 		// failure, so they carry their own code. The message is left exactly as
 		// failureItemError built it: the model must see the argument guidance
 		// verbatim — ToolArgumentError's text already says what to change, with
 		// expected and example arguments — so the product must not wrap a
 		// ToolArgumentError in a FailureError that would replace it.
-		if _, asTypeOK := errors.AsType[*ToolArgumentError](invokeErr); asTypeOK {
-			itemErr.Code = "invalid_arguments"
-		}
-		result.Err = itemErr
+		itemErr.Code = "invalid_arguments"
 	}
-	if err := w.WriteToolResult(ctx, label, result); err != nil {
-		return output, err
-	}
-	return output, invokeErr
+	return itemErr
+}
+
+func isToolArgumentError(err error) bool {
+	_, ok := errors.AsType[*ToolArgumentError](err)
+	return ok
 }
 
 // scopeAccessor is what a helper uses to reach the writerScope behind a Writer, and

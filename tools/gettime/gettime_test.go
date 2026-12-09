@@ -29,10 +29,7 @@ func TestToolUsesEmptyArgumentContract(t *testing.T) {
 	t.Parallel()
 
 	tool := gettime.New()
-	info, err := tool.Info(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	info := tool.Info()
 	if info.Parameters == nil || info.Parameters.Type != "object" || len(info.Parameters.Properties) != 0 {
 		t.Fatalf("argument schema = %#v", info.Parameters)
 	}
@@ -55,4 +52,21 @@ func TestToolUsesEmptyArgumentContract(t *testing.T) {
 	if !errors.As(err, &argumentError) || argumentError.Tool != gettime.ToolName || argumentError.ExampleArguments != `{}` {
 		t.Fatalf("argument error = %#v, err = %v", argumentError, err)
 	}
+}
+
+func TestToolTimeoutDefaultsAndOverrides(t *testing.T) {
+	t.Parallel()
+
+	if got := gettime.New().Timeout(); got != gettime.DefaultTimeout {
+		t.Fatalf("default timeout = %s, want %s", got, gettime.DefaultTimeout)
+	}
+	if got := gettime.New(gettime.WithTimeout(time.Second)).Timeout(); got != time.Second {
+		t.Fatalf("overridden timeout = %s, want 1s", got)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("WithTimeout(-1s) did not panic")
+		}
+	}()
+	gettime.WithTimeout(-time.Second)
 }

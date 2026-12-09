@@ -110,7 +110,7 @@ func runTracedTurn(t *testing.T, capture bool) *tracetest.SpanRecorder {
 		{ToolCallDeltas: []loom.ToolCallDelta{{Index: 0, ID: "call-1", Name: "lookup", Arguments: `{}`}}, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, FinishReason: "", Usage: nil, Model: ""},
 		{FinishReason: loom.FinishReasonToolCalls, Usage: &loom.Usage{PromptTokens: 10, CompletionTokens: 5, CachedTokens: 2, ReasoningTokens: 3, ReasoningTokensKnown: false, TotalTokens: 0}, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Model: ""},
 	}}
-	tool := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Looks things up.", func(context.Context, loom.Args) (string, error) { return "found it", nil })
+	tool := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Looks things up.", time.Minute, func(context.Context, loom.Args) (string, error) { return "found it", nil })
 	registry := loom.NewToolRegistry(tool)
 	temp := 0.2
 	_, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
@@ -122,7 +122,7 @@ func runTracedTurn(t *testing.T, capture bool) *tracetest.SpanRecorder {
 					{Role: loom.RoleAssistant, ReasoningContent: "earlier thought", ToolCalls: []loom.ToolCall{{ID: "old", Name: "lookup", Arguments: "not json"}}, Parts: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
 					{Role: loom.RoleTool, ToolCallID: "old", Parts: []loom.ContentPart{loom.TextPart("old result")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""},
 				},
-				Tools:            []*loom.ToolInfo{{Name: "lookup", Description: "Looks things up.", Parameters: nil, Billable: false, EndsToolPhase: false}},
+				Tools:            []loom.ToolInfo{{Name: "lookup", Description: "Looks things up.", Parameters: nil, Billable: false, EndsToolPhase: false}},
 				ToolChoice:       &loom.ToolChoice{Mode: loom.ToolChoiceAuto, Name: ""},
 				Temperature:      &temp,
 				Stop:             []string{"END"},
@@ -252,7 +252,7 @@ func TestTraceKeepsContentOutWhenNotCapturing(t *testing.T) {
 func TestTraceRecordsFailures(t *testing.T) {
 	rec := installRecorder(t)
 	boom := errors.New("tool exploded")
-	tool := loom.NewArgsTool(loom.MustArgsContract("explode"), "Explodes.", func(context.Context, loom.Args) (string, error) { return "partial", boom })
+	tool := loom.NewArgsTool(loom.MustArgsContract("explode"), "Explodes.", time.Minute, func(context.Context, loom.Args) (string, error) { return "partial", boom })
 	_, _ = loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		return w.Step(ctx, "", func(ctx context.Context, s loom.Step) error {
 			_, _ = loom.ExecuteToolCalls(ctx, s, loom.NewToolRegistry(tool), []loom.ToolCall{{ID: "c", Name: "explode", Arguments: "{}"}, {ID: "d", Name: "missing", Arguments: ""}})

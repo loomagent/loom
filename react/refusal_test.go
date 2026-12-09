@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/react"
@@ -19,6 +20,7 @@ func TestConsecutiveRefusedBatchesAreBounded(t *testing.T) {
 	t.Parallel()
 	terminalCalls, lookupCalls := 0, 0
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
+		time.Minute,
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil })
 	mixed := &loom.ChatResponse{
 		ToolCalls:        []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}, {ID: "c2", Name: "finalize_answer", Arguments: ""}},
@@ -59,6 +61,7 @@ func TestRefusalCounterResetsAfterExecution(t *testing.T) {
 	t.Parallel()
 	terminalCalls, lookupCalls := 0, 0
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
+		time.Minute,
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil })
 	mixed := &loom.ChatResponse{
 		ToolCalls:        []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}, {ID: "c2", Name: "finalize_answer", Arguments: ""}},
@@ -101,6 +104,7 @@ func TestBudgetRefusalsAlsoCount(t *testing.T) {
 	t.Parallel()
 	terminalCalls, lookupCalls := 0, 0
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
+		time.Minute,
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil }, loom.WithBillable())
 	lookupOnly := &loom.ChatResponse{
 		ToolCalls:        []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}},
