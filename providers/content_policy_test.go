@@ -13,14 +13,15 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/packages/ssestream"
+	arkmodel "github.com/volcengine/volcengine-go-sdk/service/arkruntime/model"
+
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/ark"
 	"github.com/loomagent/loom/providers/deepseek"
 	"github.com/loomagent/loom/providers/openrouter"
 	"github.com/loomagent/loom/providers/zhipuai"
-	"github.com/openai/openai-go/v4"
-	"github.com/openai/openai-go/v4/packages/ssestream"
-	arkmodel "github.com/volcengine/volcengine-go-sdk/service/arkruntime/model"
 )
 
 type policyFixture struct {
@@ -73,6 +74,8 @@ func policyFixtures() []policyFixture {
 }
 
 func Test_user_receives_Ark_SSE_rejection_regardless_of_JSON_field_order(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		// Given a valid SSE error envelope whose error object is not the first field.
 		model := policyModel(t, "ark", 200, `{"id":"generation-1", "error": {"code":"OutputTextSensitiveContentDetected","type":"BadRequest","message":"rejected"}}`, true, true)
@@ -90,8 +93,12 @@ func Test_user_receives_Ark_SSE_rejection_regardless_of_JSON_field_order(t *test
 }
 
 func Test_user_never_receives_OpenRouter_failed_finish_as_success(t *testing.T) {
+	t.Parallel()
+
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("user streaming=%t", stream), func(t *testing.T) {
+			t.Parallel()
+
 			synctest.Test(t, func(t *testing.T) {
 				// Given a failed finish without enough structured evidence to call it moderation.
 				field := "message"
@@ -109,9 +116,13 @@ func Test_user_never_receives_OpenRouter_failed_finish_as_success(t *testing.T) 
 }
 
 func Test_user_distinguishes_moderation_from_operational_HTTP_errors(t *testing.T) {
+	t.Parallel()
+
 	for i, fixture := range policyFixtures() {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("user %s fixture=%d streaming=%t", fixture.provider, i, stream), func(t *testing.T) {
+				t.Parallel()
+
 				synctest.Test(t, func(t *testing.T) {
 					// Given an official HTTP refusal or an unrelated parameter/permission failure.
 					model := policyModel(t, fixture.provider, fixture.status, fixture.body, false, false)
@@ -119,35 +130,44 @@ func Test_user_distinguishes_moderation_from_operational_HTTP_errors(t *testing.
 					_, err := consumePolicyModel(t, model, stream)
 					// Then only explicit moderation becomes permanent content risk; retain SDK diagnostics.
 					assertPolicyError(t, err, fixture.risk)
-					if fixture.provider == "ark" {
-						e, ok := errors.AsType[*arkmodel.APIError](err)
-						if !ok || e.HTTPStatusCode != fixture.status || e.RequestId != "trace-1" {
-							t.Fatalf("lost Ark status/request ID: %v", err)
-						}
-					} else {
-						e, ok := errors.AsType[*openai.Error](err)
-						if !ok || e.StatusCode != fixture.status || e.Response.Header.Get("X-Request-ID") != "trace-1" {
-							t.Fatalf("lost SDK status/request ID: %v", err)
-						}
-						if fixture.provider == "openrouter" {
-							policy, ok := errors.AsType[*openrouter.APIError](err)
-							if !ok || policy.RequestID != "generation-1" || policy.RawJSON() == "" {
-								t.Fatalf("lost structured OpenRouter diagnostics: %v", err)
-							}
-						}
-					}
+					assertHTTPPolicyDiagnostics(t, fixture, err)
 				})
 			})
 		}
 	}
 }
 
+func assertHTTPPolicyDiagnostics(t *testing.T, fixture policyFixture, err error) {
+	t.Helper()
+	if fixture.provider == "ark" {
+		e, ok := errors.AsType[*arkmodel.APIError](err)
+		if !ok || e.HTTPStatusCode != fixture.status || e.RequestId != "trace-1" {
+			t.Fatalf("lost Ark status/request ID: %v", err)
+		}
+		return
+	}
+	e, ok := errors.AsType[*openai.Error](err)
+	if !ok || e.StatusCode != fixture.status || e.Response.Header.Get("X-Request-ID") != "trace-1" {
+		t.Fatalf("lost SDK status/request ID: %v", err)
+	}
+	if fixture.provider == "openrouter" {
+		policy, asTypeOK := errors.AsType[*openrouter.APIError](err)
+		if !asTypeOK || policy.RequestID != "generation-1" || policy.RawJSON() == "" {
+			t.Fatalf("lost structured OpenRouter diagnostics: %v", err)
+		}
+	}
+}
+
 func Test_user_receives_moderation_or_operational_error_inside_SSE(t *testing.T) {
+	t.Parallel()
+
 	for i, fixture := range policyFixtures() {
 		// Zhipu documents finish_reason for inference termination, tested below.
 		// Its compatible error envelope is also exercised as an error, never success.
 		for _, partial := range []bool{false, true} {
 			t.Run(fmt.Sprintf("user %s fixture=%d partial=%t", fixture.provider, i, partial), func(t *testing.T) {
+				t.Parallel()
+
 				synctest.Test(t, func(t *testing.T) {
 					// Given HTTP 200 with a structured SSE error, optionally after visible output.
 					model := policyModel(t, fixture.provider, 200, fixture.body, true, partial)
@@ -155,35 +175,44 @@ func Test_user_receives_moderation_or_operational_error_inside_SSE(t *testing.T)
 					content, err := consumePolicyModel(t, model, true)
 					// Then error events never become successful completion, and delivered output is not replayed.
 					assertPolicyError(t, err, fixture.risk)
-					if partial && content != "partial answer" {
-						t.Fatalf("partial answer changed or replayed: %q", content)
-					}
-					if fixture.provider == "ark" {
-						if e, ok := errors.AsType[*arkmodel.APIError](err); !ok || e.RequestId != "trace-1" {
-							t.Fatalf("lost SSE Ark diagnostics: %v", err)
-						}
-					} else if _, ok := errors.AsType[*ssestream.StreamError](err); !ok {
-						t.Fatalf("lost original SSE event: %v", err)
-					}
-					if fixture.provider == "openrouter" {
-						policy, ok := errors.AsType[*openrouter.APIError](err)
-						if !ok || policy.StatusCode != 200 || policy.RequestID != "generation-1" || policy.RawJSON() == "" {
-							t.Fatalf("lost SSE generation diagnostics: %v", err)
-						}
-					}
+					assertSSEPolicyDiagnostics(t, fixture, partial, content, err)
 				})
 			})
 		}
 	}
 }
 
+func assertSSEPolicyDiagnostics(t *testing.T, fixture policyFixture, partial bool, content string, err error) {
+	t.Helper()
+	if partial && content != "partial answer" {
+		t.Fatalf("partial answer changed or replayed: %q", content)
+	}
+	if fixture.provider == "ark" {
+		if e, ok := errors.AsType[*arkmodel.APIError](err); !ok || e.RequestId != "trace-1" {
+			t.Fatalf("lost SSE Ark diagnostics: %v", err)
+		}
+	} else if _, ok := errors.AsType[*ssestream.StreamError](err); !ok {
+		t.Fatalf("lost original SSE event: %v", err)
+	}
+	if fixture.provider == "openrouter" {
+		policy, ok := errors.AsType[*openrouter.APIError](err)
+		if !ok || policy.StatusCode != http.StatusOK || policy.RequestID != "generation-1" || policy.RawJSON() == "" {
+			t.Fatalf("lost SSE generation diagnostics: %v", err)
+		}
+	}
+}
+
 func Test_user_receives_OpenRouter_errors_in_HTTP_200_completion_bodies(t *testing.T) {
+	t.Parallel()
+
 	for _, fixture := range policyFixtures() {
 		if fixture.provider != "openrouter" {
 			continue
 		}
 		for _, inChoice := range []bool{false, true} {
 			t.Run(fmt.Sprintf("user risk=%t choice=%t body=%s", fixture.risk, inChoice, fixture.body), func(t *testing.T) {
+				t.Parallel()
+
 				synctest.Test(t, func(t *testing.T) {
 					// Given OpenRouter has committed HTTP 200 before generation fails.
 					body := fixture.body
@@ -204,46 +233,71 @@ func Test_user_receives_OpenRouter_errors_in_HTTP_200_completion_bodies(t *testi
 	}
 }
 
-func Test_user_sees_content_filter_terminal_after_output_moderation(t *testing.T) {
+type contentFilterCase struct {
+	provider string
+	finish   string
+	stream   bool
+}
+
+func contentFilterCases() []contentFilterCase {
+	var cases []contentFilterCase
 	for _, provider := range []string{"deepseek", "zhipuai", "ark", "openrouter"} {
 		for _, finish := range []string{"content_filter", "sensitive"} {
 			if finish == "sensitive" && provider != "zhipuai" {
 				continue
 			}
 			for _, stream := range []bool{false, true} {
-				t.Run(fmt.Sprintf("user %s finish=%s stream=%t", provider, finish, stream), func(t *testing.T) {
-					synctest.Test(t, func(t *testing.T) {
-						// Given a provider's explicit output-moderation finish reason.
-						field := "message"
-						if stream {
-							field = "delta"
-						}
-						body := fmt.Sprintf(`{"model":"fixture-model","choices":[{"index":0,%q:{"role":"assistant","content":""},"finish_reason":%q}]}`, field, finish)
-						model := policyModel(t, provider, 200, body, stream, stream)
-						// When the user runs a real Loom turn through the actual adapter.
-						turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
-							if stream {
-								_, err := loom.StreamLLMToFinalAnswer(ctx, w, "final answer", model, policyRequest())
-								return err
-							}
-							response, err := model.Chat(ctx, policyRequest())
-							if err != nil {
-								return err
-							}
-							if response.FinishReason == loom.FinishReasonContentFilter {
-								return loom.ErrContentFilter
-							}
-							return w.FinalAnswer(ctx, response.Content)
-						}, loom.RunOptions{ConversationID: "fixture-conversation", Input: loom.TextUserMessage("fixture task")})
-						// Then the visible terminal is failed/content_filter, with no committed final answer.
-						if err == nil || turn.Status != loom.TurnStatusFailed || turn.CloseReason.Code != loom.CloseCodeContentFilter {
-							t.Fatalf("wrong moderation terminal: turn=%+v err=%v", turn, err)
-						}
-					})
-				})
+				cases = append(cases, contentFilterCase{provider: provider, finish: finish, stream: stream})
 			}
 		}
 	}
+	return cases
+}
+
+func Test_user_sees_content_filter_terminal_after_output_moderation(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range contentFilterCases() {
+		t.Run(fmt.Sprintf("user %s finish=%s stream=%t", tc.provider, tc.finish, tc.stream), func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				// Given a provider's explicit output-moderation finish reason.
+				field := "message"
+				if tc.stream {
+					field = "delta"
+				}
+				body := fmt.Sprintf(`{"model":"fixture-model","choices":[{"index":0,%q:{"role":"assistant","content":""},"finish_reason":%q}]}`, field, tc.finish)
+				model := policyModel(t, tc.provider, 200, body, tc.stream, tc.stream)
+				// When the user runs a real Loom turn through the actual adapter.
+				turn, err := runPolicyTurn(t, model, tc.stream)
+				// Then the visible terminal is failed/content_filter, with no committed final answer.
+				if err == nil || turn.Status != loom.TurnStatusFailed || turn.CloseReason.Code != loom.CloseCodeContentFilter {
+					t.Fatalf("wrong moderation terminal: turn=%+v err=%v", turn, err)
+				}
+			})
+		})
+	}
+}
+
+// runPolicyTurn runs a real Loom turn that delivers the model's answer either
+// by streaming or by a single chat call that maps content_filter to a failure.
+func runPolicyTurn(t *testing.T, model loom.ChatModel, stream bool) (*loom.Turn, error) {
+	t.Helper()
+	return loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		if stream {
+			_, streamLLMToFinalAnswerErr := loom.StreamLLMToFinalAnswer(ctx, w, "final answer", model, policyRequest())
+			return streamLLMToFinalAnswerErr
+		}
+		response, chatErr := model.Chat(ctx, policyRequest())
+		if chatErr != nil {
+			return chatErr
+		}
+		if response.FinishReason == loom.FinishReasonContentFilter {
+			return loom.ErrContentFilter
+		}
+		return w.FinalAnswer(ctx, response.Content)
+	}, loom.RunOptions{ConversationID: "fixture-conversation", Input: loom.TextUserMessage("fixture task"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 }
 
 func assertPolicyError(t *testing.T, err error, risk bool) {
@@ -262,7 +316,7 @@ func assertPolicyError(t *testing.T, err error, risk bool) {
 }
 
 func policyRequest() loom.ChatRequest {
-	return loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("fixture task")}}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled}}
+	return loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("fixture task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
 }
 
 func consumePolicyModel(t *testing.T, model loom.ChatModel, streaming bool) (string, error) {
@@ -281,9 +335,9 @@ func consumePolicyModel(t *testing.T, model loom.ChatModel, streaming bool) (str
 	defer func() { _ = stream.Close() }()
 	var content strings.Builder
 	for {
-		chunk, err := stream.Recv()
-		if err != nil {
-			return content.String(), err
+		chunk, recvErr := stream.Recv()
+		if recvErr != nil {
+			return content.String(), recvErr
 		}
 		content.WriteString(chunk.ContentDelta)
 	}
@@ -301,7 +355,7 @@ func policyModel(t *testing.T, provider string, status int, body string, sse, pa
 		}
 		w.Header().Set("X-Request-ID", "trace-1")
 		w.Header().Set("X-Client-Request-Id", "trace-1")
-		w.Header().Set("X-Generation-ID", "generation-1")
+		w.Header().Set("X-Generation-Id", "generation-1")
 		responseBody := body
 		if sse {
 			if provider == "openrouter" && strict["error"] != nil {
@@ -323,18 +377,18 @@ func policyModel(t *testing.T, provider string, status int, body string, sse, pa
 		}
 	}))
 	// A finite retry budget proves permanent errors do not use recovery attempts.
-	retry := &loom.RetryConfig{Mode: loom.RetryModeFinite, MaxRetries: 1}
+	retry := &loom.RetryConfig{Mode: loom.RetryModeFinite, MaxRetries: 1, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}
 	var model loom.ChatModel
 	var err error
 	switch provider {
 	case "deepseek":
-		model, err = deepseek.New(deepseek.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry})
+		model, err = deepseek.New(deepseek.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, RequestHeaders: nil, Capabilities: nil})
 	case "zhipuai":
-		model, err = zhipuai.New(zhipuai.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry})
+		model, err = zhipuai.New(zhipuai.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, RequestHeaders: nil, Capabilities: nil})
 	case "ark":
-		model, err = ark.New(ark.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry})
+		model, err = ark.New(ark.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Capabilities: nil, RequestHeaders: nil})
 	case "openrouter":
-		model, err = openrouter.New(openrouter.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry})
+		model, err = openrouter.New(openrouter.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: retry, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, RequestHeaders: nil, Capabilities: nil})
 	default:
 		t.Fatalf("unknown fixture provider: %s", provider)
 	}
@@ -345,45 +399,17 @@ func policyModel(t *testing.T, provider string, status int, body string, sse, pa
 }
 
 func Test_user_sees_captured_Ark_moderation_as_failed_delivery(t *testing.T) {
+	t.Parallel()
+
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("user stream=%t", stream), func(t *testing.T) {
+			t.Parallel()
+
 			synctest.Test(t, func(t *testing.T) {
 				// Given a captured HTTP-200 refusal with text and a zero-token usage record.
-				kind := "http"
-				if stream {
-					kind = "sse"
-				}
-				body, err := os.ReadFile("testdata/policy/ark-captured-" + kind + ".txt")
-				if err != nil {
-					t.Fatal(err)
-				}
-				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					contentType := "application/json"
-					if stream {
-						contentType = "text/event-stream"
-					}
-					w.Header().Set("Content-Type", contentType)
-					_, _ = w.Write(body)
-				}))
-				model, err := ark.New(ark.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled}})
-				if err != nil {
-					t.Fatal(err)
-				}
+				model := capturedArkModel(t, stream)
 				// When a real Loom turn delivers this captured provider response.
-				turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
-					if stream {
-						_, err := loom.StreamLLMToFinalAnswer(ctx, w, "final answer", model, policyRequest())
-						return err
-					}
-					response, err := model.Chat(ctx, policyRequest())
-					if err != nil {
-						return err
-					}
-					if response.FinishReason == loom.FinishReasonContentFilter {
-						return loom.ErrContentFilter
-					}
-					return w.FinalAnswer(ctx, response.Content)
-				}, loom.RunOptions{ConversationID: "fixture-conversation", Input: loom.TextUserMessage("fixture task")})
+				turn, err := runPolicyTurn(t, model, stream)
 				// Then a natural-language refusal cannot be committed as a successful final answer.
 				if !errors.Is(err, loom.ErrContentFilter) || turn.Status != loom.TurnStatusFailed || turn.CloseReason.Code != loom.CloseCodeContentFilter {
 					t.Fatalf("captured moderation was lost: turn=%+v err=%v", turn, err)
@@ -391,4 +417,29 @@ func Test_user_sees_captured_Ark_moderation_as_failed_delivery(t *testing.T) {
 			})
 		})
 	}
+}
+
+func capturedArkModel(t *testing.T, stream bool) loom.ChatModel {
+	t.Helper()
+	kind := "http"
+	if stream {
+		kind = "sse"
+	}
+	body, err := os.ReadFile("testdata/policy/ark-captured-" + kind + ".txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		contentType := "application/json"
+		if stream {
+			contentType = "text/event-stream"
+		}
+		w.Header().Set("Content-Type", contentType)
+		_, _ = w.Write(body)
+	}))
+	model, err := ark.New(ark.Config{APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Capabilities: nil, RequestHeaders: nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return model
 }

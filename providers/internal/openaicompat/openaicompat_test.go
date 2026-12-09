@@ -1,4 +1,4 @@
-package openaicompat
+package openaicompat_test
 
 import (
 	"encoding/json/jsontext"
@@ -10,20 +10,45 @@ import (
 	"github.com/openai/openai-go/v4"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/providers/internal/openaicompat"
 )
 
 func TestTools(t *testing.T) {
-	if tools, err := Tools(nil); err != nil || tools != nil {
+	t.Parallel()
+
+	if tools, err := openaicompat.Tools(nil); err != nil || tools != nil {
 		t.Fatalf("nil tools = %v (%v)", tools, err)
 	}
 
-	tools, err := Tools([]*loom.ToolInfo{
+	tools, err := openaicompat.Tools([]*loom.ToolInfo{
 		nil,
 		{Name: "search", Description: "Search.", Parameters: &loom.Schema{
-			Type:       "object",
-			Properties: map[string]*loom.Schema{"q": {Type: "string"}},
-		}},
-		{Name: "plain", Description: "No parameters."},
+			Type:                 "object",
+			Properties:           map[string]*loom.Schema{"q": {Type: "string", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}},
+			ID:                   "",
+			Schema:               "",
+			PropertyOrder:        nil,
+			Required:             nil,
+			AdditionalProperties: nil,
+			Items:                nil,
+			AllOf:                nil,
+			Enum:                 nil,
+			Const:                nil,
+			Format:               "",
+			Pattern:              "",
+			Minimum:              nil,
+			Maximum:              nil,
+			ExclusiveMinimum:     nil,
+			ExclusiveMaximum:     nil,
+			MinLength:            nil,
+			MaxLength:            nil,
+			MinItems:             nil,
+			MaxItems:             nil,
+			UniqueItems:          false,
+			Description:          "",
+			Examples:             nil,
+		}, Billable: false, EndsToolPhase: false},
+		{Name: "plain", Description: "No parameters.", Parameters: nil, Billable: false, EndsToolPhase: false},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +70,9 @@ func TestTools(t *testing.T) {
 // A schema that cannot be serialized is a caller mistake, and the error names
 // the tool that carries it.
 func TestToolsRejectsUnserializableSchema(t *testing.T) {
-	_, err := Tools([]*loom.ToolInfo{{Name: "broken", Parameters: &loom.Schema{Enum: []any{make(chan int)}}}})
+	t.Parallel()
+
+	_, err := openaicompat.Tools([]*loom.ToolInfo{{Name: "broken", Parameters: &loom.Schema{Enum: []any{make(chan int)}, ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, Description: "", Billable: false, EndsToolPhase: false}})
 	if err == nil {
 		t.Fatal("an unserializable schema must fail")
 	}
@@ -55,39 +82,50 @@ func TestToolsRejectsUnserializableSchema(t *testing.T) {
 }
 
 func TestToolChoice(t *testing.T) {
-	if got := ToolChoice(nil); got.OfAuto.Valid() {
+	t.Parallel()
+
+	if got := openaicompat.ToolChoice(nil); got.OfAuto.Valid() {
 		t.Fatalf("nil tool choice = %+v", got)
 	}
-	for mode, want := range map[loom.ToolChoiceMode]string{
-		loom.ToolChoiceAuto:     "auto",
-		loom.ToolChoiceNone:     "none",
-		loom.ToolChoiceRequired: "required",
+	for _, tc := range []struct {
+		mode loom.ToolChoiceMode
+		want string
+	}{
+		{mode: loom.ToolChoiceAuto, want: "auto"},
+		{mode: loom.ToolChoiceNone, want: "none"},
+		{mode: loom.ToolChoiceRequired, want: "required"},
 	} {
-		choice := ToolChoice(&loom.ToolChoice{Mode: mode})
-		if choice.OfAuto.Value != want {
-			t.Errorf("mode %q mapped to %q, want %q", mode, choice.OfAuto.Value, want)
+		choice := openaicompat.ToolChoice(&loom.ToolChoice{Mode: tc.mode, Name: ""})
+		if choice.OfAuto.Value != tc.want {
+			t.Errorf("mode %q mapped to %q, want %q", tc.mode, choice.OfAuto.Value, tc.want)
 		}
 	}
-	got := ToolChoice(&loom.ToolChoice{Mode: loom.ToolChoiceSpecific, Name: "lookup"})
+	got := openaicompat.ToolChoice(&loom.ToolChoice{Mode: loom.ToolChoiceSpecific, Name: "lookup"})
 	if got.OfFunctionToolChoice == nil || got.OfFunctionToolChoice.Function.Name != "lookup" {
 		t.Errorf("specific choice = %+v", got)
 	}
 	// An unknown mode is not sent at all, leaving the provider default in place.
-	if got := ToolChoice(&loom.ToolChoice{Mode: loom.ToolChoiceMode("unknown")}); got.OfAuto.Valid() || got.OfFunctionToolChoice != nil {
-		t.Errorf("unknown mode sent %+v", got)
+	if toolChoiceGot := openaicompat.ToolChoice(&loom.ToolChoice{Mode: loom.ToolChoiceMode("unknown"), Name: ""}); toolChoiceGot.OfAuto.Valid() || toolChoiceGot.OfFunctionToolChoice != nil {
+		t.Errorf("unknown mode sent %+v", toolChoiceGot)
 	}
 }
 
 // Only function calls are modelled, so any other tool call is dropped rather
 // than translated into a call the runtime cannot dispatch.
 func TestToolCalls(t *testing.T) {
-	if got := ToolCalls(nil); got != nil {
+	t.Parallel()
+
+	if got := openaicompat.ToolCalls(nil); got != nil {
 		t.Fatalf("nil calls = %+v", got)
 	}
-	got := ToolCalls([]openai.ChatCompletionMessageToolCallUnion{
-		{ID: "1", Type: "function", Function: openai.ChatCompletionMessageFunctionToolCallFunction{Name: "search", Arguments: `{"q":"x"}`}},
-		{ID: "2", Type: "custom"},
-	})
+	var calls []openai.ChatCompletionMessageToolCallUnion
+	if err := jsonv2.Unmarshal([]byte(`[
+		{"id":"1","type":"function","function":{"name":"search","arguments":"{\"q\":\"x\"}"}},
+		{"id":"2","type":"custom","custom":{"name":"grep","input":"x"}}
+	]`), &calls); err != nil {
+		t.Fatalf("decode tool calls: %v", err)
+	}
+	got := openaicompat.ToolCalls(calls)
 	if len(got) != 1 {
 		t.Fatalf("calls = %+v, want only the function call", got)
 	}
@@ -97,12 +135,18 @@ func TestToolCalls(t *testing.T) {
 }
 
 func TestToolCallDeltas(t *testing.T) {
-	if got := ToolCallDeltas(nil); got != nil {
+	t.Parallel()
+
+	if got := openaicompat.ToolCallDeltas(nil); got != nil {
 		t.Fatalf("nil deltas = %+v", got)
 	}
-	got := ToolCallDeltas([]openai.ChatCompletionChunkChoiceDeltaToolCall{
-		{Index: 2, ID: "1", Function: openai.ChatCompletionChunkChoiceDeltaToolCallFunction{Name: "search", Arguments: `{"q":`}},
-	})
+	var deltas []openai.ChatCompletionChunkChoiceDeltaToolCall
+	if err := jsonv2.Unmarshal([]byte(`[
+		{"index":2,"id":"1","type":"function","function":{"name":"search","arguments":"{\"q\":"}}
+	]`), &deltas); err != nil {
+		t.Fatalf("decode tool call deltas: %v", err)
+	}
+	got := openaicompat.ToolCallDeltas(deltas)
 	if len(got) != 1 {
 		t.Fatalf("deltas = %+v", got)
 	}
@@ -114,19 +158,18 @@ func TestToolCallDeltas(t *testing.T) {
 // ReasoningTokensKnown separates "the provider reported zero" from "the provider
 // did not report at all", which a probe report has to keep apart.
 func TestUsage(t *testing.T) {
-	if got := Usage(nil); got != (loom.Usage{}) {
+	t.Parallel()
+
+	if got := openaicompat.Usage(nil); got != (loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}) {
 		t.Fatalf("nil usage = %+v", got)
 	}
 
-	var usage openai.CompletionUsage
-	if err := jsonv2.Unmarshal([]byte(`{
+	usage := decodeUsage(t, `{
 		"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3,
 		"prompt_tokens_details": {"cached_tokens": 4},
 		"completion_tokens_details": {"reasoning_tokens": 5}
-	}`), &usage); err != nil {
-		t.Fatal(err)
-	}
-	got := Usage(&usage)
+	}`)
+	got := openaicompat.Usage(usage)
 	if got.PromptTokens != 1 || got.CompletionTokens != 2 || got.TotalTokens != 3 || got.CachedTokens != 4 {
 		t.Fatalf("usage = %+v", got)
 	}
@@ -134,54 +177,36 @@ func TestUsage(t *testing.T) {
 		t.Fatalf("reasoning presence = %+v", got)
 	}
 
-	var bare openai.CompletionUsage
-	if err := jsonv2.Unmarshal([]byte(`{"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}`), &bare); err != nil {
-		t.Fatal(err)
-	}
-	if got := Usage(&bare); got.ReasoningTokensKnown || got.CachedTokens != 0 {
-		t.Fatalf("absent details = %+v", got)
+	bare := decodeUsage(t, `{"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}`)
+	if usageGot := openaicompat.Usage(bare); usageGot.ReasoningTokensKnown || usageGot.CachedTokens != 0 {
+		t.Fatalf("absent details = %+v", usageGot)
 	}
 
-	var negative openai.CompletionUsage
-	if err := jsonv2.Unmarshal([]byte(`{"prompt_tokens": -1, "completion_tokens": -2, "total_tokens": -3}`), &negative); err != nil {
-		t.Fatal(err)
-	}
-	if got := Usage(&negative); got.PromptTokens != 0 || got.CompletionTokens != 0 || got.TotalTokens != 0 {
-		t.Fatalf("negative counts became %+v", got)
+	negative := decodeUsage(t, `{"prompt_tokens": -1, "completion_tokens": -2, "total_tokens": -3}`)
+	if usageGot := openaicompat.Usage(negative); usageGot.PromptTokens != 0 || usageGot.CompletionTokens != 0 || usageGot.TotalTokens != 0 {
+		t.Fatalf("negative counts became %+v", usageGot)
 	}
 
 	// A reasoning count that is present and zero is not the same as one that never arrived.
-	var explicitZero openai.CompletionUsage
-	if err := jsonv2.Unmarshal([]byte(`{"completion_tokens_details":{"reasoning_tokens":0}}`), &explicitZero); err != nil {
-		t.Fatal(err)
+	explicitZero := decodeUsage(t, `{"completion_tokens_details":{"reasoning_tokens":0}}`)
+	if usageGot := openaicompat.Usage(explicitZero); !usageGot.ReasoningTokensKnown || usageGot.ReasoningTokens != 0 {
+		t.Fatalf("explicit zero = %+v", usageGot)
 	}
-	if got := Usage(&explicitZero); !got.ReasoningTokensKnown || got.ReasoningTokens != 0 {
-		t.Fatalf("explicit zero = %+v", got)
-	}
-	var explicitNull openai.CompletionUsage
-	if err := jsonv2.Unmarshal([]byte(`{"completion_tokens_details":{"reasoning_tokens":null}}`), &explicitNull); err != nil {
-		t.Fatal(err)
-	}
-	if got := Usage(&explicitNull); got.ReasoningTokensKnown {
-		t.Fatalf("a null count reported as known = %+v", got)
+	explicitNull := decodeUsage(t, `{"completion_tokens_details":{"reasoning_tokens":null}}`)
+	if usageGot := openaicompat.Usage(explicitNull); usageGot.ReasoningTokensKnown {
+		t.Fatalf("a null count reported as known = %+v", usageGot)
 	}
 
 	// One vendor reports its cache-hit count under its own key, which is read only when the
 	// standard field said nothing.
-	var vendorCache openai.CompletionUsage
-	if err := jsonv2.Unmarshal([]byte(`{"prompt_tokens":9,"prompt_cache_hit_tokens":4}`), &vendorCache); err != nil {
-		t.Fatal(err)
-	}
-	if got := Usage(&vendorCache); got.CachedTokens != 4 {
-		t.Fatalf("vendor cache key = %+v", got)
+	vendorCache := decodeUsage(t, `{"prompt_tokens":9,"prompt_cache_hit_tokens":4}`)
+	if usageGot := openaicompat.Usage(vendorCache); usageGot.CachedTokens != 4 {
+		t.Fatalf("vendor cache key = %+v", usageGot)
 	}
 	// A standard count wins over the vendor key.
-	var both openai.CompletionUsage
-	if err := jsonv2.Unmarshal([]byte(`{"prompt_tokens_details":{"cached_tokens":7},"prompt_cache_hit_tokens":4}`), &both); err != nil {
-		t.Fatal(err)
-	}
-	if got := Usage(&both); got.CachedTokens != 7 {
-		t.Fatalf("standard cache count = %+v", got)
+	both := decodeUsage(t, `{"prompt_tokens_details":{"cached_tokens":7},"prompt_cache_hit_tokens":4}`)
+	if usageGot := openaicompat.Usage(both); usageGot.CachedTokens != 7 {
+		t.Fatalf("standard cache count = %+v", usageGot)
 	}
 }
 
@@ -189,19 +214,33 @@ func TestUsage(t *testing.T) {
 // refused rather than quietly sent as the user's words, and an assistant turn's reasoning
 // travels back in the field the endpoint asks for, because a multi-turn thinking tool loop is
 // rejected without it.
+// decodeUsage reads a provider usage object the way the SDK would receive it.
+func decodeUsage(t *testing.T, raw string) *openai.CompletionUsage {
+	t.Helper()
+	var usage openai.CompletionUsage
+	if err := jsonv2.Unmarshal([]byte(raw), &usage); err != nil {
+		t.Fatal(err)
+	}
+	return &usage
+}
+
 func TestMessages(t *testing.T) {
-	provider := Provider{FinishReason: finishReason, ReasoningField: ReasoningContentField}
+	t.Parallel()
+
+	provider := openaicompat.Provider{FinishReason: finishReason, ReasoningField: openaicompat.ReasoningContentField, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningDetailsField: ""}
 	messages, err := provider.Messages([]loom.Message{
-		{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart("rules")}},
-		{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}},
+		{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart("rules")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+		{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
 		{
 			Role:             loom.RoleAssistant,
 			Parts:            []loom.ContentPart{loom.TextPart("calling")},
 			ReasoningContent: "why",
 			Name:             "assistant",
 			ToolCalls:        []loom.ToolCall{{ID: "c1", Name: "search", Arguments: `{"q":"x"}`}},
+			ReasoningDetails: nil,
+			ToolCallID:       "",
 		},
-		{Role: loom.RoleTool, Parts: []loom.ContentPart{loom.TextPart("result")}, ToolCallID: "c1"},
+		{Role: loom.RoleTool, Parts: []loom.ContentPart{loom.TextPart("result")}, ToolCallID: "c1", ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -211,8 +250,8 @@ func TestMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire []map[string]any
-	if err := jsonv2.Unmarshal(data, &wire); err != nil {
-		t.Fatal(err)
+	if unmarshalErr := jsonv2.Unmarshal(data, &wire); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
 	}
 	if len(wire) != 4 {
 		t.Fatalf("messages = %d", len(wire))
@@ -237,8 +276,10 @@ func TestMessages(t *testing.T) {
 // The parameter means what it says: no field name, no reasoning on the wire, for a caller
 // whose messages carry none.
 func TestMessagesWithoutAReasoningField(t *testing.T) {
-	provider := Provider{FinishReason: finishReason}
-	messages, err := provider.Messages([]loom.Message{{Role: loom.RoleAssistant, Parts: []loom.ContentPart{loom.TextPart("answer")}, ReasoningContent: "why"}})
+	t.Parallel()
+
+	provider := openaicompat.Provider{FinishReason: finishReason, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningField: "", ReasoningDetailsField: ""}
+	messages, err := provider.Messages([]loom.Message{{Role: loom.RoleAssistant, Parts: []loom.ContentPart{loom.TextPart("answer")}, ReasoningContent: "why", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,8 +293,10 @@ func TestMessagesWithoutAReasoningField(t *testing.T) {
 }
 
 func TestMessagesRejectsAnUnknownRole(t *testing.T) {
-	provider := Provider{FinishReason: finishReason, ReasoningField: ReasoningContentField}
-	_, err := provider.Messages([]loom.Message{{Role: loom.Role("assistent"), Parts: []loom.ContentPart{loom.TextPart("typo")}}})
+	t.Parallel()
+
+	provider := openaicompat.Provider{FinishReason: finishReason, ReasoningField: openaicompat.ReasoningContentField, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningDetailsField: ""}
+	_, err := provider.Messages([]loom.Message{{Role: loom.Role("assistent"), Parts: []loom.ContentPart{loom.TextPart("typo")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}})
 	if err == nil || !strings.Contains(err.Error(), `unknown role "assistent"`) {
 		t.Fatalf("error = %v", err)
 	}
@@ -261,10 +304,12 @@ func TestMessagesRejectsAnUnknownRole(t *testing.T) {
 
 // A part of a kind no endpoint takes is an error, not a message that quietly lacks it.
 func TestMessagesRejectsAnUnknownContentPartType(t *testing.T) {
-	provider := Provider{FinishReason: finishReason}
+	t.Parallel()
+
+	provider := openaicompat.Provider{FinishReason: finishReason, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningField: "", ReasoningDetailsField: ""}
 	_, err := provider.Messages([]loom.Message{
-		{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}},
-		{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.ImagePart("https://example.com/cat.png", ""), {Type: loom.ContentType("file")}}},
+		{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+		{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.ImagePart("https://example.com/cat.png", ""), {Type: loom.ContentType("file"), Text: "", ImageURL: "", ImageDetail: ""}}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
 	})
 	if err == nil || !strings.Contains(err.Error(), `message 1 uses unknown content part type "file"`) {
 		t.Fatalf("error = %v, want the message and the part type named", err)
@@ -275,7 +320,9 @@ func TestMessagesRejectsAnUnknownContentPartType(t *testing.T) {
 // caller gave the parts, and a user message of text only stays the plain string. The detail
 // is the provider's to default: one the caller did not set is left off the wire entirely.
 func TestOpenaiCompatMessagesMultimodal(t *testing.T) {
-	provider := Provider{FinishReason: finishReason}
+	t.Parallel()
+
+	provider := openaicompat.Provider{FinishReason: finishReason, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningField: "", ReasoningDetailsField: ""}
 	const cat = "https://example.com/cat.png"
 	tests := []struct {
 		name     string
@@ -284,19 +331,22 @@ func TestOpenaiCompatMessagesMultimodal(t *testing.T) {
 		textOnly bool   // the message goes out as the plain string form
 	}{
 		{
-			name:  "text then image, no detail",
-			parts: []loom.ContentPart{loom.TextPart("What is in this image?"), loom.ImagePart(cat, "")},
-			want:  `[{"type":"text","text":"What is in this image?"},{"type":"image_url","image_url":{"url":"https://example.com/cat.png"}}]`,
+			name:     "text then image, no detail",
+			parts:    []loom.ContentPart{loom.TextPart("What is in this image?"), loom.ImagePart(cat, "")},
+			want:     `[{"type":"text","text":"What is in this image?"},{"type":"image_url","image_url":{"url":"https://example.com/cat.png"}}]`,
+			textOnly: false,
 		},
 		{
-			name:  "an image alone",
-			parts: []loom.ContentPart{loom.ImagePart(cat, "")},
-			want:  `[{"type":"image_url","image_url":{"url":"https://example.com/cat.png"}}]`,
+			name:     "an image alone",
+			parts:    []loom.ContentPart{loom.ImagePart(cat, "")},
+			want:     `[{"type":"image_url","image_url":{"url":"https://example.com/cat.png"}}]`,
+			textOnly: false,
 		},
 		{
-			name:  "a detail the caller set is sent as given",
-			parts: []loom.ContentPart{loom.ImagePart(cat, "original")},
-			want:  `[{"type":"image_url","image_url":{"url":"https://example.com/cat.png","detail":"original"}}]`,
+			name:     "a detail the caller set is sent as given",
+			parts:    []loom.ContentPart{loom.ImagePart(cat, "original")},
+			want:     `[{"type":"image_url","image_url":{"url":"https://example.com/cat.png","detail":"original"}}]`,
+			textOnly: false,
 		},
 		{
 			name: "parts keep their order",
@@ -305,41 +355,21 @@ func TestOpenaiCompatMessagesMultimodal(t *testing.T) {
 				loom.TextPart("Which is larger?"),
 				loom.ImagePart("data:image/png;base64,AAAA", "high"),
 			},
-			want: `[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}},{"type":"text","text":"Which is larger?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA","detail":"high"}}]`,
+			want:     `[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}},{"type":"text","text":"Which is larger?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA","detail":"high"}}]`,
+			textOnly: false,
 		},
 		{name: "text only stays the plain string", parts: []loom.ContentPart{loom.TextPart("hi"), loom.TextPart(" there")}, want: `"hi there"`, textOnly: true},
 		{name: "no parts", parts: nil, want: `""`, textOnly: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			messages, err := provider.Messages([]loom.Message{{Role: loom.RoleUser, Parts: tt.parts}})
+			t.Parallel()
+
+			messages, err := provider.Messages([]loom.Message{{Role: loom.RoleUser, Parts: tt.parts, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			encoded, err := jsonv2.Marshal(messages)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var wire []struct {
-				Role    string         `json:"role"`
-				Content jsontext.Value `json:"content"`
-			}
-			if err := jsonv2.Unmarshal(encoded, &wire); err != nil {
-				t.Fatal(err)
-			}
-			if len(wire) != 1 || wire[0].Role != "user" {
-				t.Fatalf("messages = %s", encoded)
-			}
-			var got, want any
-			if err := jsonv2.Unmarshal(wire[0].Content, &got); err != nil {
-				t.Fatal(err)
-			}
-			if err := jsonv2.Unmarshal([]byte(tt.want), &want); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("content = %s, want %s", wire[0].Content, tt.want)
-			}
+			assertUserWireContent(t, messages, tt.want)
 
 			// In memory too, each part carries what the caller set and nothing more: a Detail only
 			// when one was chosen.
@@ -354,34 +384,72 @@ func TestOpenaiCompatMessagesMultimodal(t *testing.T) {
 				t.Fatalf("content = %+v, want one wire part per message part", content)
 			}
 			for i, part := range tt.parts {
-				wirePart := content.OfArrayOfContentParts[i]
-				switch part.Type {
-				case loom.ContentText:
-					if wirePart.OfText == nil || wirePart.OfText.Text != part.Text {
-						t.Fatalf("part %d = %+v, want the text %q", i, wirePart, part.Text)
-					}
-				case loom.ContentImage:
-					if wirePart.OfImageURL == nil || wirePart.OfImageURL.ImageURL.URL != part.ImageURL {
-						t.Fatalf("part %d = %+v, want the image %q", i, wirePart, part.ImageURL)
-					}
-					if got := wirePart.OfImageURL.ImageURL.Detail; got != part.ImageDetail {
-						t.Fatalf("part %d detail = %q, want %q", i, got, part.ImageDetail)
-					}
-				}
+				assertWirePart(t, i, content.OfArrayOfContentParts[i], part)
 			}
 		})
+	}
+}
+
+// assertUserWireContent checks that the messages encode to a single user message whose content is want.
+func assertUserWireContent(t *testing.T, messages []openai.ChatCompletionMessageParamUnion, wantJSON string) {
+	t.Helper()
+	encoded, err := jsonv2.Marshal(messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire []struct {
+		Role    string         `json:"role"`
+		Content jsontext.Value `json:"content"`
+	}
+	if unmarshalErr := jsonv2.Unmarshal(encoded, &wire); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
+	}
+	if len(wire) != 1 || wire[0].Role != "user" {
+		t.Fatalf("messages = %s", encoded)
+	}
+	var got, want any
+	if unmarshalErr := jsonv2.Unmarshal(wire[0].Content, &got); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
+	}
+	if unmarshalErr := jsonv2.Unmarshal([]byte(wantJSON), &want); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("content = %s, want %s", wire[0].Content, wantJSON)
+	}
+}
+
+// assertWirePart checks that one in-memory wire part carries exactly what the caller's part set.
+func assertWirePart(t *testing.T, i int, wirePart openai.ChatCompletionContentPartUnionParam, part loom.ContentPart) {
+	t.Helper()
+	switch part.Type {
+	case loom.ContentText:
+		if wirePart.OfText == nil || wirePart.OfText.Text != part.Text {
+			t.Fatalf("part %d = %+v, want the text %q", i, wirePart, part.Text)
+		}
+	case loom.ContentImage:
+		if wirePart.OfImageURL == nil || wirePart.OfImageURL.ImageURL.URL != part.ImageURL {
+			t.Fatalf("part %d = %+v, want the image %q", i, wirePart, part.ImageURL)
+		}
+		if got := wirePart.OfImageURL.ImageURL.Detail; got != part.ImageDetail {
+			t.Fatalf("part %d detail = %q, want %q", i, got, part.ImageDetail)
+		}
+	default:
+		t.Fatalf("part %d has unexpected type %q", i, part.Type)
 	}
 }
 
 // A system, tool, or assistant message is sent as the text of its parts joined, which is what
 // it was before messages had parts.
 func TestMessagesTakeTheTextOfPartsOnOtherRoles(t *testing.T) {
-	provider := Provider{FinishReason: finishReason, ReasoningField: ReasoningContentField}
+	t.Parallel()
+
+	provider := openaicompat.Provider{FinishReason: finishReason, ReasoningField: openaicompat.ReasoningContentField, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningDetailsField: ""}
 	messages, err := provider.Messages([]loom.Message{
-		{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart("rules, "), loom.TextPart("in two parts")}},
-		{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}},
-		{Role: loom.RoleAssistant, ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: `{}`}}},
-		{Role: loom.RoleTool, ToolCallID: "c1", Parts: []loom.ContentPart{loom.TextPart("result")}},
+		{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart("rules, "), loom.TextPart("in two parts")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+		{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+		{Role: loom.RoleAssistant, ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: `{}`}}, Parts: nil, ReasoningContent: "", ReasoningDetails: nil, Name: "", ToolCallID: ""},
+		{Role: loom.RoleTool, ToolCallID: "c1", Parts: []loom.ContentPart{loom.TextPart("result")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -391,8 +459,8 @@ func TestMessagesTakeTheTextOfPartsOnOtherRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire []map[string]any
-	if err := jsonv2.Unmarshal(data, &wire); err != nil {
-		t.Fatal(err)
+	if unmarshalErr := jsonv2.Unmarshal(data, &wire); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
 	}
 	for index, want := range []string{"rules, in two parts", "task", "", "result"} {
 		if wire[index]["content"] != want {
@@ -405,13 +473,18 @@ func TestMessagesTakeTheTextOfPartsOnOtherRoles(t *testing.T) {
 // unchanged and in order, so they travel verbatim — and only to a provider that carries such a
 // field at all.
 func TestMessagesCarryStructuredReasoningVerbatim(t *testing.T) {
-	details := jsontext.Value(`[{"type":"reasoning.encrypted","data":"AAAA","id":"r1","format":"anthropic-claude-v1","index":0}]`)
-	message := loom.Message{Role: loom.RoleAssistant, Parts: []loom.ContentPart{loom.TextPart("answer")}, ReasoningContent: "summary", ReasoningDetails: details}
+	t.Parallel()
 
-	provider := Provider{
+	details := jsontext.Value(`[{"type":"reasoning.encrypted","data":"AAAA","id":"r1","format":"anthropic-claude-v1","index":0}]`)
+	message := loom.Message{Role: loom.RoleAssistant, Parts: []loom.ContentPart{loom.TextPart("answer")}, ReasoningContent: "summary", ReasoningDetails: details, ToolCalls: nil, Name: "", ToolCallID: ""}
+
+	provider := openaicompat.Provider{
 		FinishReason:          finishReason,
-		ReasoningField:        ReasoningField,
-		ReasoningDetailsField: ReasoningDetailsField,
+		ReasoningField:        openaicompat.ReasoningField,
+		ReasoningDetailsField: openaicompat.ReasoningDetailsField,
+		Reasoning:             nil,
+		CheckFinish:           nil,
+		NormalizeError:        nil,
 	}
 	messages, err := provider.Messages([]loom.Message{message})
 	if err != nil {
@@ -422,8 +495,8 @@ func TestMessagesCarryStructuredReasoningVerbatim(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire []map[string]any
-	if err := jsonv2.Unmarshal(data, &wire); err != nil {
-		t.Fatal(err)
+	if unmarshalErr := jsonv2.Unmarshal(data, &wire); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
 	}
 	if wire[0]["reasoning"] != "summary" {
 		t.Fatalf("text reasoning = %#v", wire[0]["reasoning"])
@@ -439,7 +512,7 @@ func TestMessagesCarryStructuredReasoningVerbatim(t *testing.T) {
 
 	// A provider without a structured form never sees the field, even when a message carries
 	// one from another endpoint.
-	plain := Provider{FinishReason: finishReason, ReasoningField: ReasoningContentField}
+	plain := openaicompat.Provider{FinishReason: finishReason, ReasoningField: openaicompat.ReasoningContentField, Reasoning: nil, CheckFinish: nil, NormalizeError: nil, ReasoningDetailsField: ""}
 	messages, err = plain.Messages([]loom.Message{message})
 	if err != nil {
 		t.Fatal(err)
@@ -454,11 +527,13 @@ func TestMessagesCarryStructuredReasoningVerbatim(t *testing.T) {
 }
 
 func TestUserToolSchemaKeepsExactInteger(t *testing.T) {
+	t.Parallel()
+
 	schema, err := loom.ExternalSchema([]byte(`{"type":"object","properties":{"id":{"const":9007199254740993},"urls":{"type":"array","minItems":1,"items":{"type":"string"}}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tools, err := Tools([]*loom.ToolInfo{{Name: "lookup", Parameters: schema}})
+	tools, err := openaicompat.Tools([]*loom.ToolInfo{{Name: "lookup", Parameters: schema, Description: "", Billable: false, EndsToolPhase: false}})
 	if err != nil {
 		t.Fatal(err)
 	}

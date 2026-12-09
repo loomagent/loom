@@ -108,7 +108,7 @@ func WithBillable() ToolOption {
 }
 
 func newTool(name, description string, params *Schema, fn invokeFunc, opts ...ToolOption) Tool {
-	info := &ToolInfo{Name: name, Description: description, Parameters: params}
+	info := &ToolInfo{Name: name, Description: description, Parameters: params, Billable: false, EndsToolPhase: false}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(info)
@@ -127,7 +127,7 @@ type funcTool struct {
 
 func (t *funcTool) Info(context.Context) (*ToolInfo, error) {
 	if t.info == nil {
-		return nil, nil
+		return nil, nil //nolint:nilnil // a tool built without metadata reports none, as before
 	}
 	info := *t.info
 	if info.Parameters != nil {
@@ -200,7 +200,7 @@ type ToolRegistry struct {
 // NewToolRegistry builds a registry and registers the given tools. It panics on
 // failure, so a configuration mistake surfaces at startup.
 func NewToolRegistry(tools ...Tool) *ToolRegistry {
-	r := &ToolRegistry{tools: map[string]Tool{}}
+	r := &ToolRegistry{tools: map[string]Tool{}, order: nil}
 	for _, t := range tools {
 		if err := r.Register(t); err != nil {
 			panic(fmt.Sprintf("loom: NewToolRegistry: %v", err))
@@ -228,7 +228,9 @@ func (r *ToolRegistry) Subset(names []string) (*ToolRegistry, error) {
 }
 
 // Register adds one tool; a duplicate name is an error. The tool's Name comes from
-// Info, which is called once here with context.Background().
+// Info, which is called once here with [context.Background]().
+//
+//nolint:contextcheck,nolintlint // registration reads Info with context.Background(), as documented; contextcheck honors this on the declaration, not the call sites
 func (r *ToolRegistry) Register(t Tool) error {
 	if t == nil {
 		return fmt.Errorf("loom: tool must not be nil")
@@ -240,8 +242,8 @@ func (r *ToolRegistry) Register(t Tool) error {
 	if info == nil {
 		return fmt.Errorf("loom: Tool.Info returned nil")
 	}
-	if err := ValidateToolName(info.Name); err != nil {
-		return fmt.Errorf("loom: invalid tool name %q: %w", info.Name, err)
+	if validateToolNameErr := ValidateToolName(info.Name); validateToolNameErr != nil {
+		return fmt.Errorf("loom: invalid tool name %q: %w", info.Name, validateToolNameErr)
 	}
 	// The phase must always be endable, so a phase-ending tool can never be
 	// billable: a budget could otherwise withhold the only exit.

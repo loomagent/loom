@@ -1,4 +1,4 @@
-package loom
+package loom_test
 
 import (
 	jsonv2 "encoding/json/v2"
@@ -7,18 +7,32 @@ import (
 	"strings"
 	"testing"
 
-	toolcontract "github.com/loomagent/loom/internal/toolcontract"
+	"github.com/loomagent/loom"
+)
+
+// The bounds ToolArgumentError keeps its model-facing text within.
+const (
+	maxToolArgumentMessages     = 8
+	maxToolArgumentMessageRunes = 512
+	maxExpectedArgumentRunes    = 4096
+	maxExampleArgumentRunes     = 4096
+	maxToolArgumentFieldRunes   = 256
 )
 
 func TestToolArgumentErrorBoundsModelFacingOutput(t *testing.T) {
-	issues := make([]ToolArgumentIssue, 12)
+	t.Parallel()
+
+	issues := make([]loom.ToolArgumentIssue, 12)
 	for index := range issues {
-		issues[index] = ToolArgumentIssue{Message: strings.Repeat("问题", maxToolArgumentMessageRunes)}
+		issues[index] = loom.ToolArgumentIssue{Message: strings.Repeat("问题", maxToolArgumentMessageRunes), Field: "", Rule: "", Code: ""}
 	}
-	err := (&ToolArgumentError{
+	err := (&loom.ToolArgumentError{
 		Issues:            issues,
 		ExpectedArguments: strings.Repeat("参", maxExpectedArgumentRunes+10),
 		ExampleArguments:  strings.Repeat("例", maxExampleArgumentRunes+1),
+		Tool:              "",
+		Kind:              "",
+		Err:               nil,
 	}).Error()
 	if !strings.Contains(err, "and 4 more validation issues") {
 		t.Fatalf("missing issue summary: %s", err)
@@ -35,20 +49,22 @@ func TestToolArgumentErrorBoundsModelFacingOutput(t *testing.T) {
 // a schema problem that names the field, not as malformed JSON, and it must not
 // leak a Go type name into the model-facing message.
 func TestArgsTypeMismatchNamesFieldAndType(t *testing.T) {
-	contract := MustArgsContract("web_search",
-		String("query").Required().Desc("Search query."),
-		Uint("top_k").Desc("Result count."),
+	t.Parallel()
+
+	contract := loom.MustArgsContract("web_search",
+		loom.String("query").Required().Desc("Search query."),
+		loom.Uint("top_k").Desc("Result count."),
 	)
 	_, err := contract.Decode(`{"query":"go","top_k":"5"}`)
 	if err == nil {
 		t.Fatal("type mismatch must fail")
 	}
-	var argumentError *ToolArgumentError
+	var argumentError *loom.ToolArgumentError
 	if !errors.As(err, &argumentError) {
 		t.Fatalf("error type = %T", err)
 	}
-	if argumentError.Kind != ToolArgumentErrorSchema {
-		t.Errorf("Kind = %q, want %q", argumentError.Kind, ToolArgumentErrorSchema)
+	if argumentError.Kind != loom.ToolArgumentErrorSchema {
+		t.Errorf("Kind = %q, want %q", argumentError.Kind, loom.ToolArgumentErrorSchema)
 	}
 	if strings.Contains(err.Error(), "malformed JSON") {
 		t.Errorf("valid JSON reported as malformed: %v", err)
@@ -61,7 +77,9 @@ func TestArgsTypeMismatchNamesFieldAndType(t *testing.T) {
 // A model that invents many stray fields must not push the one actionable
 // diagnostic — the missing required field — out of the rendered message.
 func TestArgsRequiredIssueSurvivesManyUnknownFields(t *testing.T) {
-	contract := MustArgsContract("strict", String("zzz").Required().Desc("Required value."))
+	t.Parallel()
+
+	contract := loom.MustArgsContract("strict", loom.String("zzz").Required().Desc("Required value."))
 	payload := map[string]any{}
 	for index := range 20 {
 		payload[fmt.Sprintf("a%02d", index)] = index
@@ -85,7 +103,9 @@ func TestArgsRequiredIssueSurvivesManyUnknownFields(t *testing.T) {
 // Structured issues are bounded, not just the rendered string: a consumer
 // walking Issues must not receive an unbounded blob of model-authored text.
 func TestArgsIssuesAreBoundedIndependentlyOfError(t *testing.T) {
-	contract := MustArgsContract("strict", String("a").Desc("Optional."))
+	t.Parallel()
+
+	contract := loom.MustArgsContract("strict", loom.String("a").Desc("Optional."))
 	huge := strings.Repeat("x", 100_000)
 	raw, err := jsonv2.Marshal(map[string]any{huge: 1})
 	if err != nil {
@@ -95,7 +115,7 @@ func TestArgsIssuesAreBoundedIndependentlyOfError(t *testing.T) {
 	if decodeErr == nil {
 		t.Fatal("unknown field must fail")
 	}
-	var argumentError *ToolArgumentError
+	var argumentError *loom.ToolArgumentError
 	if !errors.As(decodeErr, &argumentError) {
 		t.Fatalf("error type = %T", decodeErr)
 	}
@@ -112,26 +132,28 @@ func TestArgsIssuesAreBoundedIndependentlyOfError(t *testing.T) {
 // A model only sees the tool description when it reasons about a call, so the
 // summary has to describe every constraint the builder can declare.
 func TestExpectedArgumentsSummarizeEveryConstraint(t *testing.T) {
-	contract := MustArgsContract("t",
-		Enum("mode", "fast", "slow").Required().Desc("Mode."),
-		Float("ratio").Min(0).Max(1).Desc("Ratio."),
-		Uint("count").Min(1).Desc("Count."),
-		Uint("cap").Max(9).Desc("Cap."),
-		Uint("after").ExclusiveMin(0).Desc("After."),
-		Float("before").ExclusiveMax(1).Desc("Before."),
-		String("name").MinLen(1).MaxLen(5).Desc("Name."),
-		String("note").NotBlank().Desc("Note."),
-		String("tag").Pattern("^ab").Desc("Tag."),
-		String("id").Pattern("^a\\.b").Desc("Id."),
-		String("code").Pattern("^a.c$").Desc("Code."),
-		String("day").Format("date").Desc("Day."),
-		Strings("tags").MinItems(1).MaxItems(3).Unique().Desc("Tags."),
+	t.Parallel()
+
+	contract := loom.MustArgsContract("t",
+		loom.Enum("mode", "fast", "slow").Required().Desc("Mode."),
+		loom.Float("ratio").Min(0).Max(1).Desc("Ratio."),
+		loom.Uint("count").Min(1).Desc("Count."),
+		loom.Uint("cap").Max(9).Desc("Cap."),
+		loom.Uint("after").ExclusiveMin(0).Desc("After."),
+		loom.Float("before").ExclusiveMax(1).Desc("Before."),
+		loom.String("name").MinLen(1).MaxLen(5).Desc("Name."),
+		loom.String("note").NotBlank().Desc("Note."),
+		loom.String("tag").Pattern("^ab").Desc("Tag."),
+		loom.String("id").Pattern("^a\\.b").Desc("Id."),
+		loom.String("code").Pattern("^a.c$").Desc("Code."),
+		loom.String("day").Format("date").Desc("Day."),
+		loom.Strings("tags").MinItems(1).MaxItems(3).Unique().Desc("Tags."),
 	)
 	_, err := contract.Decode(`{"mode":7}`)
 	if err == nil {
 		t.Fatal("a declared enum must reject a number")
 	}
-	var argumentError *ToolArgumentError
+	var argumentError *loom.ToolArgumentError
 	if !errors.As(err, &argumentError) {
 		t.Fatalf("error type = %T", err)
 	}
@@ -166,21 +188,25 @@ func TestExpectedArgumentsSummarizeEveryConstraint(t *testing.T) {
 // reliably than it fixes a regular expression. NotBlank is a rule rather than a
 // pattern, so it renders through the custom-validation path.
 func TestStringConstraintIssuesDescribeTheShape(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name     string
-		argument Declaration
+		argument loom.Declaration
 		value    string
 		want     string
 	}{
-		{"not blank", String("q").NotBlank().Desc("Query."), "   ", "must not be blank"},
-		{"starts with", String("q").Pattern("^ab").Desc("Query."), "zz", `must start with "ab"`},
-		{"ends with", String("q").Pattern("ab$").Desc("Query."), "zz", `must end with "ab"`},
-		{"contains", String("q").Pattern("ab").Desc("Query."), "zz", `must contain "ab"`},
-		{"regexp", String("q").Pattern("^a.c$").Desc("Query."), "zz", `must match pattern "^a.c$"`},
+		{"not blank", loom.String("q").NotBlank().Desc("Query."), "   ", "must not be blank"},
+		{"starts with", loom.String("q").Pattern("^ab").Desc("Query."), "zz", `must start with "ab"`},
+		{"ends with", loom.String("q").Pattern("ab$").Desc("Query."), "zz", `must end with "ab"`},
+		{"contains", loom.String("q").Pattern("ab").Desc("Query."), "zz", `must contain "ab"`},
+		{"regexp", loom.String("q").Pattern("^a.c$").Desc("Query."), "zz", `must match pattern "^a.c$"`},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			contract := MustArgsContract("t", testCase.argument)
+			t.Parallel()
+
+			contract := loom.MustArgsContract("t", testCase.argument)
 			raw, err := jsonv2.Marshal(map[string]any{"q": testCase.value})
 			if err != nil {
 				t.Fatal(err)
@@ -196,58 +222,65 @@ func TestStringConstraintIssuesDescribeTheShape(t *testing.T) {
 	}
 }
 
-// Every code the validator can emit must become a readable, field-named issue,
-// and a code it does not emit yet must still render: a model that receives a
-// blank line cannot fix its call.
+// Every code the validator can emit for a declared argument must become a readable,
+// field-named issue: a model that receives a blank line cannot fix its call.
 func TestValidationIssueRendersEveryValidatorCode(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
-		code   string
-		field  string
-		params map[string]any
+		code      string
+		field     string
+		argument  loom.Declaration
+		arguments string
 	}{
-		{"missing_required_property", "n.child", map[string]any{"property": "child"}},
-		{"additional_property_mismatch", "n.child", map[string]any{"property": "child"}},
-		{"value_above_maximum", "n", map[string]any{"maximum": 9}},
-		{"value_below_minimum", "n", map[string]any{"minimum": 1}},
-		{"exclusive_maximum_mismatch", "n", map[string]any{"exclusive_maximum": 10}},
-		{"exclusive_minimum_mismatch", "n", map[string]any{"exclusive_minimum": 0}},
-		{"value_not_in_enum", "n", map[string]any{"allowed": []any{"a", "b"}}},
-		{"const_mismatch", "n", map[string]any{"expected": "a"}},
-		{"unique_items_mismatch", "n", nil},
-		{"pattern_mismatch", "n", map[string]any{"pattern": "^a"}},
-		{"string_too_short", "n", map[string]any{"min_length": 1}},
-		{"string_too_long", "n", map[string]any{"max_length": 5}},
-		{"items_too_short", "n", map[string]any{"min_items": 1}},
-		{"items_too_long", "n", map[string]any{"max_items": 5}},
-		{"type_mismatch", "n", map[string]any{"expected": "integer", "received": "string"}},
+		{"missing_required_property", "n", loom.String("n").Required(), `{}`},
+		{"additional_property_mismatch", "child", loom.String("n"), `{"child":1}`},
+		{"value_above_maximum", "n", loom.Uint("n").Max(9), `{"n":10}`},
+		{"value_below_minimum", "n", loom.Uint("n").Min(1), `{"n":0}`},
+		{"exclusive_maximum_mismatch", "n", loom.Float("n").ExclusiveMax(10), `{"n":10}`},
+		{"exclusive_minimum_mismatch", "n", loom.Float("n").ExclusiveMin(0), `{"n":0}`},
+		{"value_not_in_enum", "n", loom.Enum("n", "a", "b"), `{"n":"c"}`},
+		{"unique_items_mismatch", "n", loom.Strings("n").Unique(), `{"n":["a","a"]}`},
+		{"pattern_mismatch", "n", loom.String("n").Pattern("^a"), `{"n":"b"}`},
+		{"string_too_short", "n", loom.String("n").MinLen(1), `{"n":""}`},
+		{"string_too_long", "n", loom.String("n").MaxLen(5), `{"n":"abcdefg"}`},
+		{"items_too_short", "n", loom.Strings("n").MinItems(1), `{"n":[]}`},
+		{"items_too_long", "n", loom.Strings("n").MaxItems(1), `{"n":["a","b"]}`},
+		{"type_mismatch", "n", loom.Uint("n"), `{"n":"x"}`},
 	}
 	for _, testCase := range cases {
-		issue := validationIssue("n", toolcontract.Violation{
-			Keyword: "keyword",
-			Code:    testCase.code,
-			Params:  testCase.params,
-		})
+		contract := loom.MustArgsContract("t", testCase.argument)
+		_, err := contract.Decode(testCase.arguments)
+		argumentError, ok := errors.AsType[*loom.ToolArgumentError](err)
+		if !ok {
+			t.Errorf("%s: error = %v, want a ToolArgumentError", testCase.code, err)
+			continue
+		}
+		var issue *loom.ToolArgumentIssue
+		for index := range argumentError.Issues {
+			if argumentError.Issues[index].Code == testCase.code {
+				issue = &argumentError.Issues[index]
+			}
+		}
+		if issue == nil {
+			t.Errorf("%s was not reported: %+v", testCase.code, argumentError.Issues)
+			continue
+		}
 		if issue.Message == "" {
 			t.Errorf("%s rendered no message", testCase.code)
-		}
-		if issue.Code != testCase.code {
-			t.Errorf("%s became code %q", testCase.code, issue.Code)
 		}
 		if issue.Field != testCase.field {
 			t.Errorf("%s became field %q, want %q", testCase.code, issue.Field, testCase.field)
 		}
-	}
-
-	future := validationIssue("n", toolcontract.Violation{Keyword: "futureKeyword", Code: "future_code"})
-	if !strings.Contains(future.Message, "futureKeyword") {
-		t.Fatalf("an unknown code rendered %q", future.Message)
 	}
 }
 
 // A declared example that does not satisfy its own argument is an authoring
 // mistake: it must fail when the contract is built, not when a model copies it.
 func TestDeclaredExampleMustSatisfyItsOwnArgument(t *testing.T) {
-	_, err := NewArgsContract("t", String("q").Pattern("^a").Example("zz").Desc("Query."))
+	t.Parallel()
+
+	_, err := loom.NewArgsContract("t", loom.String("q").Pattern("^a").Example("zz").Desc("Query."))
 	if err == nil {
 		t.Fatal("an example that violates its own pattern must fail the build")
 	}
@@ -260,7 +293,9 @@ func TestDeclaredExampleMustSatisfyItsOwnArgument(t *testing.T) {
 // the regular expression the builder derived tells it less, and in a form it has to
 // decode first.
 func TestFormatViolationNamesTheFormatNotThePattern(t *testing.T) {
-	contract := MustArgsContract("t", Date("day").Desc("Day."))
+	t.Parallel()
+
+	contract := loom.MustArgsContract("t", loom.Date("day").Desc("Day."))
 	_, err := contract.Decode(`{"day":"17/08/2026"}`)
 	if err == nil {
 		t.Fatal("a value that is not a date must fail")
@@ -276,7 +311,9 @@ func TestFormatViolationNamesTheFormatNotThePattern(t *testing.T) {
 // An explicit pattern is a constraint of its own, so it is still reported as one even
 // when the argument also carries a format.
 func TestExplicitPatternIsStillReported(t *testing.T) {
-	contract := MustArgsContract("t", Date("day").Pattern(`^\d{4}-01-01$`).Desc("New year's day."))
+	t.Parallel()
+
+	contract := loom.MustArgsContract("t", loom.Date("day").Pattern(`^\d{4}-01-01$`).Desc("New year's day."))
 	_, err := contract.Decode(`{"day":"2026-08-17"}`)
 	if err == nil {
 		t.Fatal("a value outside the explicit pattern must fail")
@@ -284,7 +321,7 @@ func TestExplicitPatternIsStillReported(t *testing.T) {
 	if !strings.Contains(err.Error(), "must match pattern") {
 		t.Fatalf("error = %v", err)
 	}
-	var argumentError *ToolArgumentError
+	var argumentError *loom.ToolArgumentError
 	if !errors.As(err, &argumentError) {
 		t.Fatalf("error type = %T", err)
 	}

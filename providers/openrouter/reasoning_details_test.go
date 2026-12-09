@@ -1,4 +1,4 @@
-package openrouter
+package openrouter_test
 
 import (
 	"context"
@@ -23,6 +23,8 @@ const (
 // trip end to end: the endpoint's blocks are mapped onto the response, carried on the assistant
 // message the way a loop carries one, and sent back on the next call.
 func TestStructuredReasoningRoundTrips(t *testing.T) {
+	t.Parallel()
+
 	toolCall := `{"id":"c1","type":"function","function":{"name":"lookup","arguments":"{}"}}`
 	var received []string
 	model := testModel(t, func(w http.ResponseWriter, r *http.Request) {
@@ -40,10 +42,10 @@ func TestStructuredReasoningRoundTrips(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"model":"m","choices":[{"message":{"content":"done"},"finish_reason":"stop"}]}`)
 	})
 	request := func(messages []loom.Message) loom.ChatRequest {
-		return loom.ChatRequest{Messages: messages, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled}}
+		return loom.ChatRequest{Messages: messages, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
 	}
 
-	response, err := model.Chat(t.Context(), request([]loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}}}))
+	response, err := model.Chat(t.Context(), request([]loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,12 +59,12 @@ func TestStructuredReasoningRoundTrips(t *testing.T) {
 
 	// A loop carries the assistant turn forward, which is what must preserve the blocks.
 	messages := loom.AppendAssistantTurn(
-		[]loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}}},
+		[]loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
 		response,
-		[]loom.ToolExecResult{{Call: response.ToolCalls[0], Output: `{"found":true}`}},
+		[]loom.ToolExecResult{{Call: response.ToolCalls[0], Output: `{"found":true}`, Err: nil}},
 	)
-	if _, err := model.Chat(t.Context(), request(messages)); err != nil {
-		t.Fatal(err)
+	if _, chatErr := model.Chat(t.Context(), request(messages)); chatErr != nil {
+		t.Fatal(chatErr)
 	}
 	if len(received) != 2 {
 		t.Fatalf("requests = %d", len(received))
@@ -74,14 +76,16 @@ func TestStructuredReasoningRoundTrips(t *testing.T) {
 	}
 	// And the second answer, carrying none, ends the chain rather than inventing blocks.
 	var second map[string]any
-	if err := jsonv2.Unmarshal([]byte(received[1]), &second); err != nil {
-		t.Fatal(err)
+	if unmarshalErr := jsonv2.Unmarshal([]byte(received[1]), &second); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
 	}
 }
 
 // A streamed chain builds its sequence by concatenating the frames in order, so the accumulated
 // response carries every block the endpoint sent, in the order it sent them.
 func TestStructuredReasoningAccumulatesAcrossStreamFrames(t *testing.T) {
+	t.Parallel()
+
 	model := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: {\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"thinking\",\"reasoning\":\"one\",\"reasoning_details\":[%s]}}]}\n\n", blockOne)
@@ -90,14 +94,22 @@ func TestStructuredReasoningAccumulatesAcrossStreamFrames(t *testing.T) {
 	})
 
 	var response *loom.ChatResponse
-	_, err := loom.Run(context.Background(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+	_, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		var streamErr error
 		response, streamErr = loom.StreamLLMToStep(ctx, w, "details", model, loom.ChatRequest{
-			Messages:  []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}}},
-			Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled},
+			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
 		})
 		return streamErr
-	}, loom.RunOptions{ConversationID: "details"})
+	}, loom.RunOptions{ConversationID: "details", Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 	if err != nil {
 		t.Fatal(err)
 	}

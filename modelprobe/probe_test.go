@@ -1,4 +1,4 @@
-package modelprobe
+package modelprobe_test
 
 import (
 	"context"
@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/modelprobe"
 )
 
 var errUnsupported = errors.New("unsupported parameter")
@@ -46,31 +48,10 @@ func (m *fakeModel) Stream(context.Context, loom.ChatRequest) (loom.Stream, erro
 }
 
 func TestProbeBuildsSyntheticModelsAndDerivesCapabilities(t *testing.T) {
-	builder := &fakeBuilder{handler: func(capabilities loom.ModelCapabilities, request loom.ChatRequest) (*loom.ChatResponse, error) {
-		if request.StructuredOutput != nil || request.ResponseFormat == loom.ResponseFormatJSONObject {
-			return &loom.ChatResponse{Content: validStructuredResponse(t, request), FinishReason: loom.FinishReasonStop}, nil
-		}
-		if capabilities.Reasoning == loom.ReasoningSupportNone {
-			return reasoningResponse(5), nil
-		}
-		if request.Reasoning.Mode == loom.ReasoningModeDisabled {
-			return reasoningResponse(0), nil
-		}
-		switch request.Reasoning.Effort {
-		case loom.ReasoningEffortMedium:
-			return nil, errUnsupported
-		case loom.ReasoningEffortMax:
-			return reasoningResponse(0), nil
-		default:
-			return reasoningResponse(7), nil
-		}
-	}}
-	report, err := Probe(context.Background(), builder, Options{DeclaredCapabilities: &loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"low", "medium", "high", "max"}}, ErrorClassifier: func(err error) ErrorDisposition {
-		if errors.Is(err, errUnsupported) {
-			return ErrorUnsupported
-		}
-		return ErrorInconclusive
-	}})
+	t.Parallel()
+
+	builder := &fakeBuilder{handler: syntheticCapabilityHandler(t), name: "", capabilities: nil}
+	report, err := modelprobe.Probe(t.Context(), builder, modelprobe.Options{DeclaredCapabilities: &loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"low", "medium", "high", "max"}, StructuredOutput: "", ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, ErrorClassifier: classifyErrUnsupported, TargetRef: nil, PerCallTimeout: 0, DeclarationSource: "", DeclarationSourceURLs: nil, ReasoningEfforts: nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,10 +75,45 @@ func TestProbeBuildsSyntheticModelsAndDerivesCapabilities(t *testing.T) {
 	}
 }
 
+// syntheticCapabilityHandler fakes a toggleable reasoning model that rejects
+// the medium effort, ignores max, and honours structured output.
+func syntheticCapabilityHandler(t *testing.T) func(loom.ModelCapabilities, loom.ChatRequest) (*loom.ChatResponse, error) {
+	t.Helper()
+	return func(capabilities loom.ModelCapabilities, request loom.ChatRequest) (*loom.ChatResponse, error) {
+		if request.StructuredOutput != nil || request.ResponseFormat == loom.ResponseFormatJSONObject {
+			return &loom.ChatResponse{Content: validStructuredResponse(t, request), FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, nil
+		}
+		if capabilities.Reasoning == loom.ReasoningSupportNone {
+			return reasoningResponse(5), nil
+		}
+		if request.Reasoning.Mode == loom.ReasoningModeDisabled {
+			return reasoningResponse(0), nil
+		}
+		if request.Reasoning.Effort == loom.ReasoningEffortMedium {
+			return nil, errUnsupported
+		}
+		if request.Reasoning.Effort == loom.ReasoningEffortMax {
+			return reasoningResponse(0), nil
+		}
+		return reasoningResponse(7), nil
+	}
+}
+
+// classifyErrUnsupported treats errUnsupported as unsupported and everything
+// else as inconclusive.
+func classifyErrUnsupported(err error) modelprobe.ErrorDisposition {
+	if errors.Is(err, errUnsupported) {
+		return modelprobe.ErrorUnsupported
+	}
+	return modelprobe.ErrorInconclusive
+}
+
 func TestProbeDoesNotTurnOperationalFailureIntoUnsupported(t *testing.T) {
+	t.Parallel()
+
 	builder := &fakeBuilder{handler: func(capabilities loom.ModelCapabilities, request loom.ChatRequest) (*loom.ChatResponse, error) {
 		if request.StructuredOutput != nil || request.ResponseFormat != "" {
-			return &loom.ChatResponse{Content: `{"ok":true}`}, nil
+			return &loom.ChatResponse{Content: `{"ok":true}`, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, nil
 		}
 		if capabilities.Reasoning == loom.ReasoningSupportNone {
 			return reasoningResponse(0), nil
@@ -106,37 +122,40 @@ func TestProbeDoesNotTurnOperationalFailureIntoUnsupported(t *testing.T) {
 			return nil, errors.New("upstream unavailable")
 		}
 		return reasoningResponse(0), nil
-	}}
-	report, err := Probe(context.Background(), builder, Options{ReasoningEfforts: []loom.ReasoningEffort{}})
+	}, name: "", capabilities: nil}
+	report, err := modelprobe.Probe(t.Context(), builder, modelprobe.Options{ReasoningEfforts: []loom.ReasoningEffort{}, TargetRef: nil, PerCallTimeout: 0, DeclaredCapabilities: nil, DeclarationSource: "", DeclarationSourceURLs: nil, ErrorClassifier: nil})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if report.Coverage.ReasoningSupport || report.Observed.Reasoning != "" {
 		t.Fatalf("operational error produced reasoning capability: %+v", report)
 	}
-	declared := loom.ModelCapabilities{Reasoning: loom.ReasoningSupportNone, StructuredOutput: loom.StructuredOutputJSONSchema}
-	if mismatches := Compare(declared, report); len(mismatches) != 0 {
+	declared := loom.ModelCapabilities{Reasoning: loom.ReasoningSupportNone, StructuredOutput: loom.StructuredOutputJSONSchema, ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
+	if mismatches := modelprobe.Compare(declared, report); len(mismatches) != 0 {
 		t.Fatalf("unknown mismatch: %+v", mismatches)
 	}
 }
 
 func TestProbeSchemaRejectsNonDiscriminatingOutput(t *testing.T) {
-	model := &fakeModel{handler: func(_ loom.ModelCapabilities, request loom.ChatRequest) (*loom.ChatResponse, error) {
+	t.Parallel()
+
+	object, schema, err := probeStructuredChecks(t, func(request loom.ChatRequest) (*loom.ChatResponse, error) {
 		if request.StructuredOutput != nil {
-			return &loom.ChatResponse{Content: `{"ok":false}`, FinishReason: loom.FinishReasonStop}, nil
+			return &loom.ChatResponse{Content: `{"ok":false}`, FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, nil
 		}
-		return &loom.ChatResponse{Content: `[]`, FinishReason: loom.FinishReasonStop}, nil
-	}}
-	object, schema, err := probeStructuredOutput(context.Background(), model, defaultPerCallTimeout, loom.Reasoning{Mode: loom.ReasoningModeDisabled}, nil)
+		return &loom.ChatResponse{Content: `[]`, FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if object.Outcome != OutcomeNegative || schema.Outcome != OutcomeNegative {
+	if object.Outcome != modelprobe.OutcomeNegative || schema.Outcome != modelprobe.OutcomeNegative {
 		t.Fatalf("object=%+v schema=%+v", object, schema)
 	}
 }
 
 func TestDeriveReasoningSupport(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		defaultOn, enable, disable bool
 		want                       loom.ReasoningSupport
@@ -147,21 +166,30 @@ func TestDeriveReasoningSupport(t *testing.T) {
 		{false, false, false, loom.ReasoningSupportNone},
 	}
 	for _, test := range tests {
-		if got := DeriveReasoningSupport(test.defaultOn, test.enable, test.disable); got != test.want {
+		if got := modelprobe.DeriveReasoningSupport(test.defaultOn, test.enable, test.disable); got != test.want {
 			t.Fatalf("derive(%v,%v,%v)=%q want %q", test.defaultOn, test.enable, test.disable, got, test.want)
 		}
 	}
 }
 
 func TestReportJSONUsesStableFieldNames(t *testing.T) {
-	report := Report{
+	t.Parallel()
+
+	report := modelprobe.Report{
 		SchemaVersion: 1,
-		Observed: ObservedCapabilities{
+		Observed: modelprobe.ObservedCapabilities{
 			Reasoning:                loom.ReasoningSupportAlwaysOn,
 			AcceptedReasoningEfforts: []loom.ReasoningEffort{loom.ReasoningEffortHigh},
 			StructuredOutput:         loom.StructuredOutputJSONSchema,
+			ReasoningObservedEfforts: nil,
 		},
-		Checks: []Check{},
+		Checks:         []modelprobe.Check{},
+		TargetRef:      nil,
+		StartedAt:      time.Time{},
+		FinishedAt:     time.Time{},
+		EffortCoverage: nil,
+		Model:          "",
+		Coverage:       modelprobe.Coverage{ReasoningSupport: false, AcceptedReasoningEfforts: false, StructuredOutput: false},
 	}
 	data, err := jsonv2.Marshal(report)
 	if err != nil {
@@ -178,15 +206,44 @@ func TestReportJSONUsesStableFieldNames(t *testing.T) {
 	}
 }
 
+// checkNamed returns the report's check called name.
+func checkNamed(t *testing.T, report modelprobe.Report, name string) modelprobe.Check {
+	t.Helper()
+	for _, check := range report.Checks {
+		if check.Name == name {
+			return check
+		}
+	}
+	t.Fatalf("report has no %s check: %+v", name, report.Checks)
+	return modelprobe.Check{}
+}
+
+// probeStructuredChecks runs a whole probe whose reasoning requests always succeed and
+// whose structured-output requests are answered by structured, and returns the two
+// structured-output checks.
+func probeStructuredChecks(t *testing.T, structured func(loom.ChatRequest) (*loom.ChatResponse, error)) (modelprobe.Check, modelprobe.Check, error) {
+	t.Helper()
+	builder := &fakeBuilder{handler: func(_ loom.ModelCapabilities, request loom.ChatRequest) (*loom.ChatResponse, error) {
+		if request.StructuredOutput != nil || request.ResponseFormat != "" {
+			return structured(request)
+		}
+		return reasoningResponse(1), nil
+	}, name: "", capabilities: nil}
+	report, err := modelprobe.Probe(t.Context(), builder, modelprobe.Options{ReasoningEfforts: []loom.ReasoningEffort{}, TargetRef: nil, PerCallTimeout: 0, DeclaredCapabilities: nil, DeclarationSource: "", DeclarationSourceURLs: nil, ErrorClassifier: nil})
+	return checkNamed(t, report, modelprobe.CheckStructuredJSONObject), checkNamed(t, report, modelprobe.CheckStructuredJSONSchema), err
+}
+
 func reasoningResponse(tokens uint64) *loom.ChatResponse {
-	return &loom.ChatResponse{Content: "2", Usage: loom.Usage{ReasoningTokens: tokens, ReasoningTokensKnown: true}, FinishReason: loom.FinishReasonStop}
+	return &loom.ChatResponse{Content: "2", Usage: loom.Usage{ReasoningTokens: tokens, ReasoningTokensKnown: true, PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, TotalTokens: 0}, FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Model: ""}
 }
 
 func TestProbeNoFixedFourDefaultOrNativeIndependenceClaim(t *testing.T) {
+	t.Parallel()
+
 	b := &fakeBuilder{handler: func(_ loom.ModelCapabilities, _ loom.ChatRequest) (*loom.ChatResponse, error) {
 		return reasoningResponse(1), nil
-	}}
-	r, err := Probe(context.Background(), b, Options{})
+	}, name: "", capabilities: nil}
+	r, err := modelprobe.Probe(t.Context(), b, modelprobe.Options{TargetRef: nil, PerCallTimeout: 0, DeclaredCapabilities: nil, DeclarationSource: "", DeclarationSourceURLs: nil, ReasoningEfforts: nil, ErrorClassifier: nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,9 +253,11 @@ func TestProbeNoFixedFourDefaultOrNativeIndependenceClaim(t *testing.T) {
 }
 
 func TestProbeConfiguredCoverageSubset(t *testing.T) {
+	t.Parallel()
+
 	b := &fakeBuilder{name: "ark/deepseek-v4-pro-ga-260813", handler: func(_ loom.ModelCapabilities, _ loom.ChatRequest) (*loom.ChatResponse, error) {
 		return reasoningResponse(2), nil
-	}}
+	}, capabilities: nil}
 	for _, tc := range []struct {
 		efforts  []loom.ReasoningEffort
 		complete bool
@@ -209,7 +268,7 @@ func TestProbeConfiguredCoverageSubset(t *testing.T) {
 		{[]loom.ReasoningEffort{}, false, []loom.ReasoningEffort{"low", "high", "max"}},
 		{[]loom.ReasoningEffort{"low", "high", "max", "medium"}, true, nil},
 	} {
-		r, err := Probe(context.Background(), b, Options{ReasoningEfforts: tc.efforts, DeclaredCapabilities: &loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"low", "high", "max"}}})
+		r, err := modelprobe.Probe(t.Context(), b, modelprobe.Options{ReasoningEfforts: tc.efforts, DeclaredCapabilities: &loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"low", "high", "max"}, StructuredOutput: "", ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, TargetRef: nil, PerCallTimeout: 0, DeclarationSource: "", DeclarationSourceURLs: nil, ErrorClassifier: nil})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,73 +283,87 @@ func TestProbeConfiguredCoverageSubset(t *testing.T) {
 }
 
 func TestProbeRequestsAcceptedWithoutNativeOrReasoningProof(t *testing.T) {
+	t.Parallel()
+
 	b := &fakeBuilder{handler: func(_ loom.ModelCapabilities, req loom.ChatRequest) (*loom.ChatResponse, error) {
 		// Many APIs require explicit effort; a failed effort-less enable must not
 		// prevent subsequent effort experiments.
 		if req.Reasoning.Mode == loom.ReasoningModeEnabled && req.Reasoning.Effort == "" {
 			return nil, errUnsupported
 		}
-		return &loom.ChatResponse{Content: "ok", FinishReason: loom.FinishReasonStop}, nil
-	}}
-	r, err := Probe(context.Background(), b, Options{DeclaredCapabilities: &loom.ModelCapabilities{ReasoningEfforts: []loom.ReasoningEffort{"minimal", "xhigh"}}, ErrorClassifier: func(error) ErrorDisposition { return ErrorUnsupported }})
+		return &loom.ChatResponse{Content: "ok", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, nil
+	}, name: "", capabilities: nil}
+	r, err := modelprobe.Probe(t.Context(), b, modelprobe.Options{DeclaredCapabilities: &loom.ModelCapabilities{ReasoningEfforts: []loom.ReasoningEffort{"minimal", "xhigh"}, StructuredOutput: "", Reasoning: "", ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, ErrorClassifier: func(error) modelprobe.ErrorDisposition { return modelprobe.ErrorUnsupported }, TargetRef: nil, PerCallTimeout: 0, DeclarationSource: "", DeclarationSourceURLs: nil, ReasoningEfforts: nil})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(r.Observed.AcceptedReasoningEfforts, []loom.ReasoningEffort{"minimal", "xhigh"}) || len(r.Observed.ReasoningObservedEfforts) != 0 || !r.EffortCoverage.CandidateCoverageComplete || !r.EffortCoverage.Complete || r.EffortCoverage.NativeIndependenceProven {
 		t.Fatalf("report=%+v", r)
 	}
-	if r.Checks[1].Outcome != OutcomeError {
+	if r.Checks[1].Outcome != modelprobe.OutcomeError {
 		t.Fatalf("missing telemetry claimed disable success: %+v", r.Checks[1])
 	}
 }
 
 func TestProbeLocalRejectionCannotBecomeServerUnsupported(t *testing.T) {
+	t.Parallel()
+
 	b := &fakeBuilder{handler: func(_ loom.ModelCapabilities, req loom.ChatRequest) (*loom.ChatResponse, error) {
 		if req.Reasoning.Effort != "" {
 			return nil, loom.LocalRequestError(errUnsupported)
 		}
 		return reasoningResponse(1), nil
-	}}
-	r, err := Probe(context.Background(), b, Options{DeclaredCapabilities: &loom.ModelCapabilities{ReasoningEfforts: []loom.ReasoningEffort{"xhigh"}}, ErrorClassifier: func(error) ErrorDisposition { return ErrorUnsupported }})
+	}, name: "", capabilities: nil}
+	r, err := modelprobe.Probe(t.Context(), b, modelprobe.Options{DeclaredCapabilities: &loom.ModelCapabilities{ReasoningEfforts: []loom.ReasoningEffort{"xhigh"}, StructuredOutput: "", Reasoning: "", ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, ErrorClassifier: func(error) modelprobe.ErrorDisposition { return modelprobe.ErrorUnsupported }, TargetRef: nil, PerCallTimeout: 0, DeclarationSource: "", DeclarationSourceURLs: nil, ReasoningEfforts: nil})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.EffortCoverage.Complete || r.Checks[3].Outcome != OutcomeError || r.Checks[3].Evidence.Acceptance != "local_rejected" || !slices.Equal(r.EffortCoverage.Unresolved, []loom.ReasoningEffort{"xhigh"}) {
+	if r.EffortCoverage.Complete || r.Checks[3].Outcome != modelprobe.OutcomeError || r.Checks[3].Evidence.Acceptance != "local_rejected" || !slices.Equal(r.EffortCoverage.Unresolved, []loom.ReasoningEffort{"xhigh"}) {
 		t.Fatalf("report=%+v", r)
 	}
 }
 
 func TestProbeIgnoredDisableIsNotSuccess(t *testing.T) {
-	model := &fakeModel{handler: func(_ loom.ModelCapabilities, _ loom.ChatRequest) (*loom.ChatResponse, error) {
+	t.Parallel()
+
+	builder := &fakeBuilder{handler: func(_ loom.ModelCapabilities, _ loom.ChatRequest) (*loom.ChatResponse, error) {
 		return reasoningResponse(5), nil
-	}}
-	c := probeReasoning(context.Background(), model, defaultPerCallTimeout, CheckReasoningDisable, loom.Reasoning{Mode: loom.ReasoningModeDisabled}, false, nil)
-	if c.Outcome != OutcomeNegative || c.Evidence.Acceptance != "accepted" {
+	}, name: "", capabilities: nil}
+	report, err := modelprobe.Probe(t.Context(), builder, modelprobe.Options{ReasoningEfforts: []loom.ReasoningEffort{}, TargetRef: nil, PerCallTimeout: 0, DeclaredCapabilities: nil, DeclarationSource: "", DeclarationSourceURLs: nil, ErrorClassifier: nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := checkNamed(t, report, modelprobe.CheckReasoningDisable)
+	if c.Outcome != modelprobe.OutcomeNegative || c.Evidence.Acceptance != "accepted" {
 		t.Fatalf("disable=%+v", c)
 	}
 }
 
 func TestProbeCancellationPreservesUncoveredEfforts(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	b := &fakeBuilder{name: "ark/deepseek-v4-pro-ga-260813", handler: func(_ loom.ModelCapabilities, req loom.ChatRequest) (*loom.ChatResponse, error) {
 		if req.Reasoning.Effort == "low" {
 			cancel()
 		}
 		return reasoningResponse(1), nil
-	}}
-	r, err := Probe(ctx, b, Options{DeclaredCapabilities: &loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"low", "high", "max"}}})
+	}, capabilities: nil}
+	r, err := modelprobe.Probe(ctx, b, modelprobe.Options{DeclaredCapabilities: &loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"low", "high", "max"}, StructuredOutput: "", ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, TargetRef: nil, PerCallTimeout: 0, DeclarationSource: "", DeclarationSourceURLs: nil, ReasoningEfforts: nil, ErrorClassifier: nil})
 	if !errors.Is(err, context.Canceled) || r.EffortCoverage.Complete || !slices.Equal(r.EffortCoverage.Untested, []loom.ReasoningEffort{"high", "max"}) {
 		t.Fatalf("report=%+v error=%v", r, err)
 	}
 }
 
 func TestModelAliasUsesSameManualCoverageRules(t *testing.T) {
+	t.Parallel()
+
 	b := &fakeBuilder{name: "ark/doubao-seed-evolving-latest-version", handler: func(_ loom.ModelCapabilities, _ loom.ChatRequest) (*loom.ChatResponse, error) {
 		return reasoningResponse(1), nil
-	}}
-	caps := loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"low", "medium", "high"}}
-	r, err := Probe(context.Background(), b, Options{DeclaredCapabilities: &caps})
+	}, capabilities: nil}
+	caps := loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"low", "medium", "high"}, StructuredOutput: "", ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
+	r, err := modelprobe.Probe(t.Context(), b, modelprobe.Options{DeclaredCapabilities: &caps, TargetRef: nil, PerCallTimeout: 0, DeclarationSource: "", DeclarationSourceURLs: nil, ReasoningEfforts: nil, ErrorClassifier: nil})
 	if err != nil {
 		t.Fatal(err)
 	}

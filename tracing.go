@@ -2,7 +2,7 @@ package loom
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"strings"
@@ -63,7 +63,7 @@ const (
 
 	// ===== LLM request =====
 	attrGenAIRequestModel       = "gen_ai.request.model"
-	attrGenAIRequestMaxTokens   = "gen_ai.request.max_tokens"
+	attrGenAIRequestMaxTokens   = "gen_ai.request.max_tokens" //nolint:gosec // an OpenTelemetry attribute name, not a credential
 	attrGenAIRequestTemperature = "gen_ai.request.temperature"
 	attrGenAIRequestTopP        = "gen_ai.request.top_p"
 	attrGenAIRequestStop        = "gen_ai.request.stop_sequences"
@@ -132,7 +132,7 @@ const (
 // "deepseek/deepseek-v4-flash" gives the part before the slash as provider and the part
 // after as model. Without a slash the whole string is the provider and the model field
 // stays empty; individual providers may decide otherwise.
-func genAISystem(modelName string) (system, model string) {
+func genAISystem(modelName string) (string, string) {
 	for i := 0; i < len(modelName); i++ {
 		if modelName[i] == '/' {
 			return modelName[:i], modelName[i+1:]
@@ -188,7 +188,7 @@ func startSpan(ctx context.Context, name string, kind trace.SpanKind, attrs ...a
 	all := make([]attribute.KeyValue, 0, len(inherited)+len(attrs))
 	all = append(all, inherited...)
 	all = append(all, attrs...)
-	return loomTracer().Start(ctx, name, trace.WithSpanKind(kind), trace.WithAttributes(all...))
+	return loomTracer().Start(ctx, name, trace.WithSpanKind(kind), trace.WithAttributes(all...)) //nolint:spancheck // the caller ends the span it is handed
 }
 
 // ===== LLM span =====
@@ -279,16 +279,16 @@ func finalizeLLMSpan(span trace.Span, resp *ChatResponse, captureContent bool, e
 
 func usageAttributes(u Usage) []attribute.KeyValue {
 	attrs := []attribute.KeyValue{
-		attribute.Int64(attrGenAIUsageInputTok, int64(u.PromptTokens)),
-		attribute.Int64(attrGenAIUsageOutputTok, int64(u.CompletionTokens)),
-		attribute.Int64(attrGenAIUsageCacheReadTok, int64(u.CachedTokens)),
-		attribute.Int64(attrGenAIUsageReasonTok, int64(u.ReasoningTokens)),
+		attribute.Int64(attrGenAIUsageInputTok, int64(u.PromptTokens)),      //nolint:gosec // counts and indexes stay far below 2^63
+		attribute.Int64(attrGenAIUsageOutputTok, int64(u.CompletionTokens)), //nolint:gosec // counts and indexes stay far below 2^63
+		attribute.Int64(attrGenAIUsageCacheReadTok, int64(u.CachedTokens)),  //nolint:gosec // counts and indexes stay far below 2^63
+		attribute.Int64(attrGenAIUsageReasonTok, int64(u.ReasoningTokens)),  //nolint:gosec // counts and indexes stay far below 2^63
 	}
 	total := u.TotalTokens
 	if total == 0 {
 		total = u.PromptTokens + u.CompletionTokens
 	}
-	return append(attrs, attribute.Int64(attrGenAIUsageTotalTok, int64(total)))
+	return append(attrs, attribute.Int64(attrGenAIUsageTotalTok, int64(total))) //nolint:gosec // counts and indexes stay far below 2^63
 }
 
 // traceStream wraps a model stream so the LLM span records the time to the first frame
@@ -297,11 +297,12 @@ func traceStream(stream Stream, span trace.Span, started time.Time) Stream {
 	if stream == nil || !span.IsRecording() {
 		return stream
 	}
-	return &tracedStream{Stream: stream, span: span, started: started}
+	return &tracedStream{Stream: stream, span: span, started: started, seen: false}
 }
 
 type tracedStream struct {
 	Stream
+
 	span    trace.Span
 	started time.Time
 	seen    bool
@@ -374,7 +375,7 @@ func startTurnSpan(ctx context.Context, st *turnState, input UserMessage) (conte
 	attrs := []attribute.KeyValue{
 		attribute.String(attrGenAISpanKind, spanKindAgent),
 		attribute.String(attrGenAIOperationName, genAIOpInvokeAgent),
-		attribute.Int64(attrLoomTurnIndex, int64(st.turnIdx)),
+		attribute.Int64(attrLoomTurnIndex, int64(st.turnIdx)), //nolint:gosec // counts and indexes stay far below 2^63
 		attribute.String(attrLoomTurnPath, st.turnPath),
 		attribute.String(attrLoomConversationID, st.conversationID),
 	}
@@ -387,7 +388,7 @@ func startTurnSpan(ctx context.Context, st *turnState, input UserMessage) (conte
 		attrs = append(attrs, attribute.String("loom.metadata."+k, v))
 	}
 	if st.captureContent && len(input.Parts) > 0 {
-		msg := otelMessage{Role: string(RoleUser), Parts: otelContentParts(input.Parts)}
+		msg := otelMessage{Role: string(RoleUser), Parts: otelContentParts(input.Parts), Name: "", FinishReason: ""}
 		attrs = append(attrs, attribute.String(attrGenAIInputMessages, marshalForSpan([]otelMessage{msg})))
 	}
 	return startSpan(ctx, name, trace.SpanKindInternal, attrs...)
@@ -398,7 +399,7 @@ func turnIdentityAttributes(st *turnState) []attribute.KeyValue {
 	return []attribute.KeyValue{
 		attribute.String(attrGenAIConversationID, st.conversationID),
 		attribute.String(attrGenAISessionID, st.conversationID),
-		attribute.Int64(attrLoomTurnIndex, int64(st.turnIdx)),
+		attribute.Int64(attrLoomTurnIndex, int64(st.turnIdx)), //nolint:gosec // counts and indexes stay far below 2^63
 	}
 }
 
@@ -410,7 +411,7 @@ func finalizeTurnSpan(span trace.Span, st *turnState) {
 	span.SetAttributes(usageAttributes(st.totalUsage)...)
 	if st.captureContent {
 		if text, ok := finalAnswerText(st.items); ok {
-			msg := otelMessage{Role: string(RoleAssistant), Parts: []otelPart{{Type: "text", Content: text}}, FinishReason: "stop"}
+			msg := otelMessage{Role: string(RoleAssistant), Parts: []otelPart{{Type: otelPartText, Content: text, ID: "", Name: "", Arguments: nil, Response: "", Modality: "", URI: ""}}, FinishReason: "stop", Name: ""}
 			span.SetAttributes(attribute.String(attrGenAIOutputMessages, marshalForSpan([]otelMessage{msg})))
 		}
 	}
@@ -520,17 +521,20 @@ func recordSpanError(span trace.Span, err error) {
 
 // ===== OTel message encoding =====
 
+// otelPartText is the type of a text part.
+const otelPartText = "text"
+
 // otelPart is one part of an OTel GenAI message: text, reasoning, tool_call,
 // tool_call_response or uri.
 type otelPart struct {
-	Type      string          `json:"type"`
-	Content   string          `json:"content,omitempty"`
-	ID        string          `json:"id,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Arguments json.RawMessage `json:"arguments,omitempty"`
-	Response  string          `json:"response,omitempty"`
-	Modality  string          `json:"modality,omitempty"`
-	URI       string          `json:"uri,omitempty"`
+	Type      string         `json:"type"`
+	Content   string         `json:"content,omitempty"`
+	ID        string         `json:"id,omitempty"`
+	Name      string         `json:"name,omitempty"`
+	Arguments jsontext.Value `json:"arguments,omitempty"`
+	Response  string         `json:"response,omitempty"`
+	Modality  string         `json:"modality,omitempty"`
+	URI       string         `json:"uri,omitempty"`
 }
 
 type otelMessage struct {
@@ -549,13 +553,13 @@ func otelMessages(msgs []Message) []otelMessage {
 }
 
 func otelInputMessage(m Message) otelMessage {
-	msg := otelMessage{Role: string(m.Role), Name: m.Name}
+	msg := otelMessage{Role: string(m.Role), Name: m.Name, Parts: nil, FinishReason: ""}
 	if m.Role == RoleTool {
-		msg.Parts = []otelPart{{Type: "tool_call_response", ID: m.ToolCallID, Response: TextOf(m.Parts)}}
+		msg.Parts = []otelPart{{Type: "tool_call_response", ID: m.ToolCallID, Response: TextOf(m.Parts), Content: "", Name: "", Arguments: nil, Modality: "", URI: ""}}
 		return msg
 	}
 	if m.ReasoningContent != "" {
-		msg.Parts = append(msg.Parts, otelPart{Type: "reasoning", Content: m.ReasoningContent})
+		msg.Parts = append(msg.Parts, otelPart{Type: "reasoning", Content: m.ReasoningContent, ID: "", Name: "", Arguments: nil, Response: "", Modality: "", URI: ""})
 	}
 	msg.Parts = append(msg.Parts, otelContentParts(m.Parts)...)
 	msg.Parts = append(msg.Parts, otelToolCalls(m.ToolCalls)...)
@@ -566,12 +570,12 @@ func otelInputMessage(m Message) otelMessage {
 }
 
 func otelOutputMessage(resp *ChatResponse) otelMessage {
-	msg := otelMessage{Role: string(RoleAssistant), FinishReason: string(resp.FinishReason)}
+	msg := otelMessage{Role: string(RoleAssistant), FinishReason: string(resp.FinishReason), Parts: nil, Name: ""}
 	if resp.ReasoningContent != "" {
-		msg.Parts = append(msg.Parts, otelPart{Type: "reasoning", Content: resp.ReasoningContent})
+		msg.Parts = append(msg.Parts, otelPart{Type: "reasoning", Content: resp.ReasoningContent, ID: "", Name: "", Arguments: nil, Response: "", Modality: "", URI: ""})
 	}
 	if resp.Content != "" {
-		msg.Parts = append(msg.Parts, otelPart{Type: "text", Content: resp.Content})
+		msg.Parts = append(msg.Parts, otelPart{Type: otelPartText, Content: resp.Content, ID: "", Name: "", Arguments: nil, Response: "", Modality: "", URI: ""})
 	}
 	msg.Parts = append(msg.Parts, otelToolCalls(resp.ToolCalls)...)
 	if msg.Parts == nil {
@@ -583,13 +587,13 @@ func otelOutputMessage(resp *ChatResponse) otelMessage {
 func otelContentParts(parts []ContentPart) []otelPart {
 	out := make([]otelPart, 0, len(parts))
 	for _, p := range parts {
-		switch p.Type {
-		case ContentImage:
-			out = append(out, otelPart{Type: "uri", Modality: "image", URI: p.ImageURL})
-		default:
-			if p.Text != "" {
-				out = append(out, otelPart{Type: "text", Content: p.Text})
-			}
+		if p.Type == ContentImage {
+			out = append(out, otelPart{Type: "uri", Modality: "image", URI: p.ImageURL, Content: "", ID: "", Name: "", Arguments: nil, Response: ""})
+			continue
+		}
+		// Text, and any part type without a URI, is recorded by its text.
+		if p.Text != "" {
+			out = append(out, otelPart{Type: otelPartText, Content: p.Text, ID: "", Name: "", Arguments: nil, Response: "", Modality: "", URI: ""})
 		}
 	}
 	return out
@@ -598,21 +602,25 @@ func otelContentParts(parts []ContentPart) []otelPart {
 func otelToolCalls(calls []ToolCall) []otelPart {
 	out := make([]otelPart, 0, len(calls))
 	for _, c := range calls {
-		out = append(out, otelPart{Type: "tool_call", ID: c.ID, Name: c.Name, Arguments: rawJSONOrString(c.Arguments)})
+		out = append(out, otelPart{Type: "tool_call", ID: c.ID, Name: c.Name, Arguments: rawJSONOrString(c.Arguments), Content: "", Response: "", Modality: "", URI: ""})
 	}
 	return out
 }
 
 // rawJSONOrString keeps valid JSON arguments as structured JSON and wraps anything
 // else, such as a truncated stream, as a JSON string so nothing is lost.
-func rawJSONOrString(s string) json.RawMessage {
+//
+// Validation tolerates duplicate names and invalid UTF-8, and the string fallback escapes
+// HTML and JavaScript line terminators, so a value is classified and quoted the same way
+// encoding/json did.
+func rawJSONOrString(s string) jsontext.Value {
 	if strings.TrimSpace(s) == "" {
 		return nil
 	}
-	if json.Valid([]byte(s)) {
-		return json.RawMessage(s)
+	if value := jsontext.Value(s); value.IsValid(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)) {
+		return value
 	}
-	b, _ := json.Marshal(s)
+	b, _ := jsonv2.Marshal(s, jsontext.AllowInvalidUTF8(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
 	return b
 }
 
@@ -629,7 +637,7 @@ func otelToolDefinitions(tools []*ToolInfo) []otelToolDefinition {
 		if t == nil {
 			continue
 		}
-		def := otelToolDefinition{Type: "function", Name: t.Name, Description: t.Description}
+		def := otelToolDefinition{Type: "function", Name: t.Name, Description: t.Description, Parameters: nil}
 		if t.Parameters != nil {
 			def.Parameters = t.Parameters
 		}

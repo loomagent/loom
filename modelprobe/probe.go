@@ -25,7 +25,7 @@ const (
 // through without local capability gating.
 // Options are snapshotted before either Builder call; subsequent host edits do
 // not change the declaration, candidates, or source URLs used by this audit.
-func Probe(ctx context.Context, builder Builder, options Options) (report Report, runErr error) {
+func Probe(ctx context.Context, builder Builder, options Options) (report Report, runErr error) { //nolint:nonamedreturns // the deferred FinishedAt stamp writes the returned report, and the result names are part of the documented signature
 	if builder == nil {
 		return Report{}, errors.New("modelprobe: Builder is required")
 	}
@@ -33,6 +33,55 @@ func Probe(ctx context.Context, builder Builder, options Options) (report Report
 		return Report{}, err
 	}
 	startedAt := time.Now().UTC()
+	options, timeout := snapshotOptions(options)
+
+	omitModel, rawModel, err := buildProbeModels(ctx, builder, options)
+	if err != nil {
+		return Report{}, err
+	}
+
+	coverage := effortCoverage(options)
+	efforts := coverage.Candidates
+	if validateEffortsErr := validateEfforts(efforts); validateEffortsErr != nil {
+		return Report{}, validateEffortsErr
+	}
+	report = Report{TargetRef: options.TargetRef, StartedAt: startedAt, SchemaVersion: 2, Model: rawModel.Name(), Checks: []Check{}, EffortCoverage: coverage, FinishedAt: time.Time{}, Observed: ObservedCapabilities{ReasoningObservedEfforts: nil, Reasoning: "", AcceptedReasoningEfforts: nil, StructuredOutput: ""}, Coverage: Coverage{ReasoningSupport: false, AcceptedReasoningEfforts: false, StructuredOutput: false}}
+
+	defer func() { report.FinishedAt = time.Now().UTC() }()
+
+	if reasoningErr := probeReasoningSupport(ctx, &report, omitModel, rawModel, timeout, options.ErrorClassifier); reasoningErr != nil {
+		return report, reasoningErr
+	}
+	disableCheck, enableCheck := report.Checks[1], report.Checks[2]
+
+	// Effort requests are independent experiments: enabled-without-effort may
+	// fail even when explicitly selected efforts work.
+	if effortErr := probeEfforts(ctx, &report, rawModel, efforts, timeout, options.ErrorClassifier); effortErr != nil {
+		return report, effortErr
+	}
+	finalizeEffortCoverage(&report)
+
+	structuredModel := omitModel
+	structuredReasoning := loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}
+	if disableCheck.Outcome == OutcomePositive {
+		structuredModel = rawModel
+	} else if enableCheck.Outcome == OutcomePositive {
+		structuredModel = rawModel
+		structuredReasoning.Mode = loom.ReasoningModeEnabled
+	}
+	if structuredErr := probeStructuredSupport(ctx, &report, structuredModel, timeout, structuredReasoning, options.ErrorClassifier); structuredErr != nil {
+		return report, structuredErr
+	}
+	if errErr := ctx.Err(); errErr != nil {
+		finalizeEffortCoverage(&report)
+		return report, errErr
+	}
+	return report, nil
+}
+
+// snapshotOptions copies every host-owned value in options, so later host
+// edits cannot change this audit, and resolves the per-call timeout.
+func snapshotOptions(options Options) (Options, time.Duration) {
 	if options.TargetRef != nil {
 		options.TargetRef = new(*options.TargetRef)
 	}
@@ -46,45 +95,46 @@ func Probe(ctx context.Context, builder Builder, options Options) (report Report
 	if timeout <= 0 {
 		timeout = defaultPerCallTimeout
 	}
+	return options, timeout
+}
 
+// buildProbeModels builds the omit-parameter and passthrough models and checks
+// that both are bound to the same target.
+func buildProbeModels(ctx context.Context, builder Builder, options Options) (loom.ChatModel, loom.ChatModel, error) {
 	omitModel, err := builder.Build(ctx, loom.ReasoningProbeCapabilities(true))
 	if err != nil {
-		return Report{}, fmt.Errorf("modelprobe: build omit-parameter model: %w", err)
+		return nil, nil, fmt.Errorf("modelprobe: build omit-parameter model: %w", err)
 	}
 	if omitModel == nil {
-		return Report{}, errors.New("modelprobe: Builder returned a nil omit-parameter model")
+		return nil, nil, errors.New("modelprobe: Builder returned a nil omit-parameter model")
 	}
 	rawModel, err := builder.Build(ctx, loom.ReasoningProbeCapabilities(false))
 	if err != nil {
-		return Report{}, fmt.Errorf("modelprobe: build passthrough model: %w", err)
+		return nil, nil, fmt.Errorf("modelprobe: build passthrough model: %w", err)
 	}
 	if rawModel == nil {
-		return Report{}, errors.New("modelprobe: Builder returned a nil passthrough model")
+		return nil, nil, errors.New("modelprobe: Builder returned a nil passthrough model")
 	}
 	if omitModel.Name() != rawModel.Name() {
-		return Report{}, fmt.Errorf("modelprobe: Builder returned different models %q and %q", omitModel.Name(), rawModel.Name())
+		return nil, nil, fmt.Errorf("modelprobe: Builder returned different models %q and %q", omitModel.Name(), rawModel.Name())
 	}
 
 	omitRef, rawRef := loom.DescribeModel(omitModel).Ref, loom.DescribeModel(rawModel).Ref
-	if omitRef != (loom.ModelRef{}) && rawRef != (loom.ModelRef{}) && omitRef != rawRef {
-		return Report{}, errors.New("modelprobe: Builder returned different model bindings")
+	if omitRef != (loom.ModelRef{InstanceID: "", SnapshotID: ""}) && rawRef != (loom.ModelRef{InstanceID: "", SnapshotID: ""}) && omitRef != rawRef {
+		return nil, nil, errors.New("modelprobe: Builder returned different model bindings")
 	}
 	for _, model := range []loom.ChatModel{omitModel, rawModel} {
 		ref := loom.DescribeModel(model).Ref
-		if options.TargetRef != nil && ref != (loom.ModelRef{}) && ref != *options.TargetRef {
-			return Report{}, errors.New("modelprobe: Builder model binding does not match TargetRef")
+		if options.TargetRef != nil && ref != (loom.ModelRef{InstanceID: "", SnapshotID: ""}) && ref != *options.TargetRef {
+			return nil, nil, errors.New("modelprobe: Builder model binding does not match TargetRef")
 		}
 	}
+	return omitModel, rawModel, nil
+}
 
-	coverage := effortCoverage(options)
-	efforts := coverage.Candidates
-	if err := validateEfforts(efforts); err != nil {
-		return Report{}, err
-	}
-	report = Report{TargetRef: options.TargetRef, StartedAt: startedAt, SchemaVersion: 2, Model: rawModel.Name(), Checks: []Check{}, EffortCoverage: coverage}
-
-	defer func() { report.FinishedAt = time.Now().UTC() }()
-
+// probeReasoningSupport appends the default, disable and enable checks to
+// report and derives the reasoning support when all three are conclusive.
+func probeReasoningSupport(ctx context.Context, report *Report, omitModel, rawModel loom.ChatModel, timeout time.Duration, classify ErrorClassifier) error {
 	for _, experiment := range []struct {
 		model    loom.ChatModel
 		name     string
@@ -95,11 +145,11 @@ func Probe(ctx context.Context, builder Builder, options Options) (report Report
 		{rawModel, CheckReasoningDisable, loom.ReasoningModeDisabled, false},
 		{rawModel, CheckReasoningEnable, loom.ReasoningModeEnabled, true},
 	} {
-		if err := ctx.Err(); err != nil {
-			finalizeEffortCoverage(&report)
-			return report, err
+		if errErr := ctx.Err(); errErr != nil {
+			finalizeEffortCoverage(report)
+			return errErr
 		}
-		report.Checks = append(report.Checks, probeReasoning(ctx, experiment.model, timeout, experiment.name, loom.Reasoning{Mode: experiment.mode}, experiment.positive, options.ErrorClassifier))
+		report.Checks = append(report.Checks, probeReasoning(ctx, experiment.model, timeout, experiment.name, loom.Reasoning{Mode: experiment.mode, Effort: ""}, experiment.positive, classify))
 	}
 	defaultCheck, disableCheck, enableCheck := report.Checks[0], report.Checks[1], report.Checks[2]
 
@@ -111,41 +161,41 @@ func Probe(ctx context.Context, builder Builder, options Options) (report Report
 			disableCheck.Outcome == OutcomePositive,
 		)
 	}
+	return nil
+}
 
-	// Effort requests are independent experiments: enabled-without-effort may
-	// fail even when explicitly selected efforts work.
+// probeEfforts runs one enabled-reasoning check per candidate effort and
+// records which efforts were tested, accepted, observed and unresolved.
+func probeEfforts(ctx context.Context, report *Report, rawModel loom.ChatModel, efforts []loom.ReasoningEffort, timeout time.Duration, classify ErrorClassifier) error {
+	coverage := report.EffortCoverage
 	for _, effort := range efforts {
-		if err := ctx.Err(); err != nil {
-			finalizeEffortCoverage(&report)
-			return report, err
+		if errErr := ctx.Err(); errErr != nil {
+			finalizeEffortCoverage(report)
+			return errErr
 		}
 		check := probeReasoning(ctx, rawModel, timeout, "reasoning.effort."+string(effort), loom.Reasoning{
 			Mode: loom.ReasoningModeEnabled, Effort: effort,
-		}, true, options.ErrorClassifier)
+		}, true, classify)
 		check.Effort = effort
 		report.Checks = append(report.Checks, check)
 		coverage.Tested = append(coverage.Tested, effort)
-		if check.Evidence.Acceptance == "accepted" {
+		if check.Evidence.Acceptance == acceptanceAccepted {
 			report.Observed.AcceptedReasoningEfforts = append(report.Observed.AcceptedReasoningEfforts, effort)
 		}
 		if check.Outcome == OutcomePositive {
 			report.Observed.ReasoningObservedEfforts = append(report.Observed.ReasoningObservedEfforts, effort)
 		}
-		if check.Evidence.Acceptance != "accepted" && check.Evidence.Acceptance != "rejected" {
+		if check.Evidence.Acceptance != acceptanceAccepted && check.Evidence.Acceptance != "rejected" {
 			coverage.Unresolved = append(coverage.Unresolved, effort)
 		}
 	}
-	finalizeEffortCoverage(&report)
+	return nil
+}
 
-	structuredModel := omitModel
-	structuredReasoning := loom.Reasoning{Mode: loom.ReasoningModeDisabled}
-	if disableCheck.Outcome == OutcomePositive {
-		structuredModel = rawModel
-	} else if enableCheck.Outcome == OutcomePositive {
-		structuredModel = rawModel
-		structuredReasoning.Mode = loom.ReasoningModeEnabled
-	}
-	objectCheck, schemaCheck, err := probeStructuredOutput(ctx, structuredModel, timeout, structuredReasoning, options.ErrorClassifier)
+// probeStructuredSupport appends the structured output checks to report and
+// derives the strongest observed structured output mode.
+func probeStructuredSupport(ctx context.Context, report *Report, model loom.ChatModel, timeout time.Duration, reasoning loom.Reasoning, classify ErrorClassifier) error {
+	objectCheck, schemaCheck, err := probeStructuredOutput(ctx, model, timeout, reasoning, classify)
 	for _, check := range []Check{objectCheck, schemaCheck} {
 		if check.Name != "" {
 			report.Checks = append(report.Checks, check)
@@ -160,14 +210,7 @@ func Probe(ctx context.Context, builder Builder, options Options) (report Report
 			schemaCheck.Outcome == OutcomePositive,
 		)
 	}
-	if err != nil {
-		return report, err
-	}
-	if err := ctx.Err(); err != nil {
-		finalizeEffortCoverage(&report)
-		return report, err
-	}
-	return report, nil
+	return err
 }
 
 func probeReasoning(ctx context.Context, model loom.ChatModel, timeout time.Duration, name string, reasoning loom.Reasoning, positiveWhenReasoning bool, classify ErrorClassifier) Check {
@@ -176,10 +219,18 @@ func probeReasoning(ctx context.Context, model loom.ChatModel, timeout time.Dura
 	defer cancel()
 	evidence := requestEvidence(model, reasoning)
 	response, err := model.Chat(callCtx, loom.ChatRequest{
-		Messages:  []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("Three boxes are labeled apples, oranges, and mixed; every label is wrong. Explain how drawing one fruit from one box identifies all three boxes.")}}},
-		Reasoning: reasoning,
+		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("Three boxes are labeled apples, oranges, and mixed; every label is wrong. Explain how drawing one fruit from one box identifies all three boxes.")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+		Reasoning:        reasoning,
+		Tools:            nil,
+		ToolChoice:       nil,
+		Temperature:      nil,
+		TopP:             nil,
+		MaxTokens:        nil,
+		Stop:             nil,
+		ResponseFormat:   "",
+		StructuredOutput: nil,
 	})
-	check := Check{Name: name, DurationMS: time.Since(started).Milliseconds(), Evidence: evidence}
+	check := Check{Name: name, DurationMS: time.Since(started).Milliseconds(), Evidence: evidence, Outcome: "", Effort: ""}
 	if err != nil {
 		check.Outcome = outcomeForCheckError(name, err, classify)
 		check.Evidence.Error = err.Error()
@@ -191,7 +242,7 @@ func probeReasoning(ctx context.Context, model loom.ChatModel, timeout time.Dura
 		check.Evidence.Error = "model returned a nil response"
 		return check
 	}
-	check.Evidence.Acceptance = "accepted"
+	check.Evidence.Acceptance = acceptanceAccepted
 	check.Evidence.ReasoningTokensKnown = response.Usage.ReasoningTokensKnown
 	check.Evidence.ReasoningTokens = response.Usage.ReasoningTokens
 	check.Evidence.ReasoningContent = strings.TrimSpace(response.ReasoningContent) != ""
@@ -226,14 +277,15 @@ func probeStructuredOutput(ctx context.Context, model loom.ChatModel, timeout ti
 	}
 	schema := probeSchema()
 	object := probeStructured(ctx, model, timeout, CheckStructuredJSONObject, reasoning,
-		loom.ChatRequest{ResponseFormat: loom.ResponseFormatJSONObject}, nil, classify)
+		loom.ChatRequest{ResponseFormat: loom.ResponseFormatJSONObject, Messages: nil, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, StructuredOutput: nil}, nil, classify)
 	if err := ctx.Err(); err != nil {
 		return object, Check{}, err
 	}
 	schemaCheck := probeStructured(ctx, model, timeout, CheckStructuredJSONSchema, reasoning,
 		loom.ChatRequest{StructuredOutput: &loom.StructuredOutput{
 			Mode: loom.StructuredOutputJSONSchema, Name: "loom_model_probe", Schema: schema,
-		}}, schema, classify)
+			Description: "",
+		}, Messages: nil, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: ""}, schema, classify)
 	return object, schemaCheck, ctx.Err()
 }
 
@@ -241,7 +293,7 @@ func probeStructured(ctx context.Context, model loom.ChatModel, timeout time.Dur
 	started := time.Now()
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	request.Messages = []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart(`Return exactly one JSON object with this shape: {"ok": true}`)}}}
+	request.Messages = []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart(`Return exactly one JSON object with this shape: {"ok": true}`)}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}
 	if schema != nil {
 		request.Messages[0].Parts = []loom.ContentPart{loom.TextPart("Return an object conforming to the supplied response schema.")}
 	}
@@ -253,7 +305,7 @@ func probeStructured(ctx context.Context, model loom.ChatModel, timeout time.Dur
 		evidence.RequestedSchema = request.StructuredOutput.Schema
 	}
 	response, err := model.Chat(callCtx, request)
-	check := Check{Name: name, DurationMS: time.Since(started).Milliseconds(), Evidence: evidence}
+	check := Check{Name: name, DurationMS: time.Since(started).Milliseconds(), Evidence: evidence, Outcome: "", Effort: ""}
 	if err != nil {
 		check.Outcome = outcomeForCheckError(name, err, classify)
 		check.Evidence.Error = err.Error()
@@ -265,7 +317,7 @@ func probeStructured(ctx context.Context, model loom.ChatModel, timeout time.Dur
 		check.Evidence.Error = "model returned a nil response"
 		return check
 	}
-	check.Evidence.Acceptance = "accepted"
+	check.Evidence.Acceptance = acceptanceAccepted
 	check.Evidence.FinishReason = response.FinishReason
 	check.Evidence.ResponseModel = response.Model
 	check.Evidence.ResponsePreview = preview(response.Content)
@@ -275,9 +327,9 @@ func probeStructured(ctx context.Context, model loom.ChatModel, timeout time.Dur
 		return check
 	}
 	var value any
-	if err := jsonv2.Unmarshal([]byte(strings.TrimSpace(response.Content)), &value); err != nil {
+	if unmarshalErr := jsonv2.Unmarshal([]byte(strings.TrimSpace(response.Content)), &value); unmarshalErr != nil {
 		check.Outcome = OutcomeNegative
-		check.Evidence.Error = "response is not valid JSON: " + err.Error()
+		check.Evidence.Error = "response is not valid JSON: " + unmarshalErr.Error()
 		return check
 	}
 	if _, ok := value.(map[string]any); !ok {
@@ -286,9 +338,9 @@ func probeStructured(ctx context.Context, model loom.ChatModel, timeout time.Dur
 		return check
 	}
 	if schema != nil {
-		if err := loom.ValidateSchema(schema, value); err != nil {
+		if validateSchemaErr := loom.ValidateSchema(schema, value); validateSchemaErr != nil {
 			check.Outcome = OutcomeNegative
-			check.Evidence.Error = "response does not satisfy schema: " + err.Error()
+			check.Evidence.Error = "response does not satisfy schema: " + validateSchemaErr.Error()
 			return check
 		}
 	}
@@ -305,11 +357,31 @@ func probeSchema() *loom.Schema {
 	return &loom.Schema{
 		Type: "object",
 		Properties: map[string]*loom.Schema{
-			"ok":    {Type: "boolean", Description: "Whether the probe succeeded. Must be true.", Const: loom.ConstJSON(true)},
-			"nonce": {Type: "string", Const: loom.ConstJSON(nonce)},
+			"ok":    {Type: "boolean", Description: "Whether the probe succeeded. Must be true.", Const: loom.ConstJSON(true), ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Examples: nil},
+			"nonce": {Type: "string", Const: loom.ConstJSON(nonce), ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
 		},
 		Required:             []string{"ok", "nonce"},
 		AdditionalProperties: &falsy,
+		ID:                   "",
+		Schema:               "",
+		PropertyOrder:        nil,
+		Items:                nil,
+		AllOf:                nil,
+		Enum:                 nil,
+		Const:                nil,
+		Format:               "",
+		Pattern:              "",
+		Minimum:              nil,
+		Maximum:              nil,
+		ExclusiveMinimum:     nil,
+		ExclusiveMaximum:     nil,
+		MinLength:            nil,
+		MaxLength:            nil,
+		MinItems:             nil,
+		MaxItems:             nil,
+		UniqueItems:          false,
+		Description:          "",
+		Examples:             nil,
 	}
 }
 
@@ -347,7 +419,7 @@ func DeriveStructuredOutput(object, schema bool) loom.StructuredOutputMode {
 }
 
 func validateEfforts(efforts []loom.ReasoningEffort) error {
-	seen := map[loom.ReasoningEffort]struct{}{}
+	seen := make(map[loom.ReasoningEffort]struct{})
 	for _, effort := range efforts {
 		if !loom.ValidReasoningEffort(effort) {
 			return fmt.Errorf("modelprobe: invalid reasoning effort %q", effort)
@@ -415,7 +487,21 @@ func outcomeForCheckError(name string, err error, classify ErrorClassifier) Outc
 }
 
 func effortCoverage(options Options) *EffortCoverage {
-	c := &EffortCoverage{Source: "unknown", Limitations: []string{"Request acceptance and returned reasoning do not prove independent native efforts."}}
+	c := &EffortCoverage{
+		Source:                    "unknown",
+		Limitations:               []string{"Request acceptance and returned reasoning do not prove independent native efforts."},
+		CandidateCoverageComplete: false,
+		UniverseKnown:             false,
+		CandidateSource:           "",
+		SourceURLs:                nil,
+		Declared:                  nil,
+		Candidates:                nil,
+		Tested:                    nil,
+		Untested:                  nil,
+		Unresolved:                nil,
+		Complete:                  false,
+		NativeIndependenceProven:  false,
+	}
 	if options.DeclaredCapabilities != nil {
 		c.UniverseKnown = options.DeclaredCapabilities.Reasoning != "" || options.DeclaredCapabilities.ReasoningEfforts != nil
 		c.Source = "model_declaration"
@@ -456,7 +542,7 @@ func finalizeEffortCoverage(report *Report) {
 // Built-in adapters expose their serialized parameters. Custom models without
 // this optional interface retain unknown wire evidence rather than a guess.
 func requestEvidence(model loom.ChatModel, r loom.Reasoning) Evidence {
-	e := Evidence{RequestedReasoning: ReasoningRequest{Mode: r.Mode, Effort: r.Effort}, Acceptance: "unknown"}
+	e := Evidence{RequestedReasoning: ReasoningRequest{Mode: r.Mode, Effort: r.Effort}, Acceptance: acceptanceUnknown, RequestedResponseFormat: "", RequestedSchema: nil, ResponseModel: "", SentParameters: nil, SentParametersKnown: false, ReasoningTokensKnown: false, ReasoningTokens: 0, ReasoningContent: false, FinishReason: "", ResponsePreview: "", Error: ""}
 	if inspector, ok := model.(interface {
 		ReasoningRequestParameters(loom.Reasoning) (map[string]any, error)
 	}); ok {
@@ -468,6 +554,12 @@ func requestEvidence(model loom.ChatModel, r loom.Reasoning) Evidence {
 	return e
 }
 
+// Request acceptance as Evidence records it.
+const (
+	acceptanceAccepted = "accepted"
+	acceptanceUnknown  = "unknown"
+)
+
 func errorAcceptance(err error, outcome Outcome) string {
 	if _, ok := errors.AsType[*loom.RequestValidationError](err); ok {
 		return "local_rejected"
@@ -475,5 +567,5 @@ func errorAcceptance(err error, outcome Outcome) string {
 	if outcome == OutcomeNegative {
 		return "rejected"
 	}
-	return "unknown"
+	return acceptanceUnknown
 }

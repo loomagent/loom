@@ -1,4 +1,4 @@
-package toolcontract
+package toolcontract_test
 
 import (
 	"encoding/json/jsontext"
@@ -6,15 +6,16 @@ import (
 	"testing"
 
 	"github.com/loomagent/loom/internal/schema"
+	"github.com/loomagent/loom/internal/toolcontract"
 )
 
-func compileJSON(t *testing.T, raw string) *Validator {
+func compileJSON(t *testing.T, raw string) *toolcontract.Validator {
 	t.Helper()
 	var s schema.Schema
 	if err := jsonv2.Unmarshal([]byte(raw), &s); err != nil {
 		t.Fatalf("decode schema: %v", err)
 	}
-	validator, err := Compile(&s)
+	validator, err := toolcontract.Compile(&s)
 	if err != nil {
 		t.Fatalf("compile schema: %v", err)
 	}
@@ -24,6 +25,8 @@ func compileJSON(t *testing.T, raw string) *Validator {
 // Instance numbers keep their exact text, so integer detection must not be
 // fooled by the float64 rounding that a decoded schema value would suffer.
 func TestValidateKeepsExactIntegers(t *testing.T) {
+	t.Parallel()
+
 	validator := compileJSON(t, `{
 		"type":"object",
 		"properties":{"id":{"type":"integer"}},
@@ -42,6 +45,8 @@ func TestValidateKeepsExactIntegers(t *testing.T) {
 }
 
 func TestValidateReportsEveryViolation(t *testing.T) {
+	t.Parallel()
+
 	validator := compileJSON(t, `{
 		"type":"object",
 		"properties":{
@@ -61,6 +66,8 @@ func TestValidateReportsEveryViolation(t *testing.T) {
 }
 
 func TestValidateReportsMissingRequiredAndConstMismatch(t *testing.T) {
+	t.Parallel()
+
 	validator := compileJSON(t, `{
 		"type":"object",
 		"properties":{"kind":{"const":"a"}},
@@ -85,6 +92,8 @@ func TestValidateReportsMissingRequiredAndConstMismatch(t *testing.T) {
 // A keyword Loom does not model must not decode: a silently dropped
 // constraint would validate as if it were absent.
 func TestSchemaRejectsUnknownKeyword(t *testing.T) {
+	t.Parallel()
+
 	var s schema.Schema
 	if err := jsonv2.Unmarshal([]byte(`{"type":"object","$ref":"#/$defs/x"}`), &s); err == nil {
 		t.Fatal("decoded a schema that uses an unsupported keyword")
@@ -92,23 +101,37 @@ func TestSchemaRejectsUnknownKeyword(t *testing.T) {
 }
 
 func TestViolationFieldDecodesJSONPointer(t *testing.T) {
-	violation := Violation{JSONPointer: "/nested/a~1b/~0name"}
+	t.Parallel()
+
+	violation := toolcontract.Violation{JSONPointer: "/nested/a~1b/~0name", Keyword: "", Code: "", Params: nil}
 	if got, want := violation.Field(), "nested.a/b.~name"; got != want {
 		t.Fatalf("Field() = %q, want %q", got, want)
 	}
 }
 
-// Patterns are compiled once, at Compile time, so Validate never compiles a
-// regular expression on a request path.
-func TestCompileCachesPatterns(t *testing.T) {
+// Patterns are compiled once, at Compile time: an invalid pattern fails Compile
+// rather than a later Validate, and a valid one is enforced by Validate.
+func TestCompileCompilesPatterns(t *testing.T) {
+	t.Parallel()
+
+	var invalid schema.Schema
+	if err := jsonv2.Unmarshal([]byte(`{"type":"string","pattern":"("}`), &invalid); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+	if _, err := toolcontract.Compile(&invalid); err == nil {
+		t.Fatal("Compile accepted an invalid pattern")
+	}
 	validator := compileJSON(t, `{
 		"type":"object",
 		"properties":{"q":{"type":"string","pattern":"^SRC-\\d+$"}},
 		"required":["q"]
 	}`)
-	property := validator.schema.Properties["q"]
-	if validator.patterns[property] == nil {
-		t.Fatal("pattern was not compiled at Compile time")
+	if err := validator.Validate(jsontext.Value(`{"q":"SRC-12"}`)); err != nil {
+		t.Fatalf("matching value rejected: %v", err)
+	}
+	validationErr := validator.Validate(jsontext.Value(`{"q":"other"}`))
+	if validationErr == nil {
+		t.Fatal("value outside the pattern accepted")
 	}
 }
 
@@ -122,7 +145,7 @@ func BenchmarkValidatePattern(b *testing.B) {
 	}`), &s); err != nil {
 		b.Fatal(err)
 	}
-	validator, err := Compile(&s)
+	validator, err := toolcontract.Compile(&s)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -138,29 +161,38 @@ func BenchmarkValidatePattern(b *testing.B) {
 // Objects compare equal regardless of key order, and numbers compare by value:
 // the same value must not be judged different because it was written
 // differently. Text comparison would fail both, and map key order in
-// encoding/json/v2 is not even stable.
-func TestEqualJSONIsOrderAndNumberInsensitive(t *testing.T) {
+// encoding/json/v2 is not even stable. Observed through "const".
+func TestConstIsOrderAndNumberInsensitive(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
-		name        string
-		left, right any
-		equal       bool
+		name          string
+		expected, got string
+		equal         bool
 	}{
-		{"key order", map[string]any{"a": jsonNumber("1"), "b": jsonNumber("2")}, map[string]any{"b": jsonNumber("2"), "a": jsonNumber("1")}, true},
-		{"number forms", jsonNumber("1.0"), jsonNumber("1"), true},
-		{"exponent", jsonNumber("1e0"), jsonNumber("1"), true},
-		{"nested", []any{map[string]any{"a": jsonNumber("1.0")}}, []any{map[string]any{"a": jsonNumber("1")}}, true},
-		{"different value", map[string]any{"a": jsonNumber("1")}, map[string]any{"a": jsonNumber("2")}, false},
-		{"array order matters", []any{jsonNumber("1"), jsonNumber("2")}, []any{jsonNumber("2"), jsonNumber("1")}, false},
+		{"key order", `{"a":1,"b":2}`, `{"b":2,"a":1}`, true},
+		{"number forms", `1.0`, `1`, true},
+		{"exponent", `1e0`, `1`, true},
+		{"nested", `[{"a":1.0}]`, `[{"a":1}]`, true},
+		{"different value", `{"a":1}`, `{"a":2}`, false},
+		{"array order matters", `[1,2]`, `[2,1]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := equalJSON(tc.left, tc.right); got != tc.equal {
-				t.Fatalf("equalJSON = %v, want %v", got, tc.equal)
+			t.Parallel()
+
+			validator := compileJSON(t, `{"const":`+tc.expected+`}`)
+			validationErr := validator.Validate(jsontext.Value(tc.got))
+			if got := validationErr == nil; got != tc.equal {
+				t.Fatalf("const %s matches %s = %v, want %v (%v)", tc.expected, tc.got, got, tc.equal, validationErr)
+			}
+			if !tc.equal {
+				assertViolation(t, validationErr.Violations, "", "const_mismatch")
 			}
 		})
 	}
 }
 
-func assertViolation(t *testing.T, violations []Violation, field, code string) {
+func assertViolation(t *testing.T, violations []toolcontract.Violation, field, code string) {
 	t.Helper()
 	for _, violation := range violations {
 		if violation.Field() == field && violation.Code == code {

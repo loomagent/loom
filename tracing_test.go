@@ -1,8 +1,9 @@
-package loom
+package loom_test
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -19,7 +20,55 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/loomagent/loom"
 )
+
+// The span kinds and attribute keys Loom's spans carry: the contract a trace backend reads.
+const (
+	spanKindAgent = "AGENT"
+	spanKindStep  = "STEP"
+	spanKindLLM   = "LLM"
+	spanKindTool  = "TOOL"
+
+	attrGenAISpanKind           = "gen_ai.span.kind"
+	attrGenAIConversationID     = "gen_ai.conversation.id"
+	attrGenAISessionID          = "gen_ai.session.id"
+	attrGenAIAgentName          = "gen_ai.agent.name"
+	attrGenAIRequestTemperature = "gen_ai.request.temperature"
+	attrGenAIRequestToolChoice  = "gen_ai.request.tool_choice"
+	attrGenAITimeToFirstTok     = "gen_ai.response.time_to_first_token"
+	attrGenAIUsageTotalTok      = "gen_ai.usage.total_tokens"
+	attrGenAIUsageCacheReadTok  = "gen_ai.usage.cache_read.input_tokens"
+	attrGenAIInputMessages      = "gen_ai.input.messages"
+	attrGenAIOutputMessages     = "gen_ai.output.messages"
+	attrGenAIToolDefinitions    = "gen_ai.tool.definitions"
+	attrGenAIToolDesc           = "gen_ai.tool.description"
+	attrGenAIToolArgs           = "gen_ai.tool.call.arguments"
+	attrGenAIToolResult         = "gen_ai.tool.call.result"
+	attrGenAIToolFinished       = "gen_ai.tool.call.status"
+	attrErrorType               = "error.type"
+	attrErrorMessage            = "error.message"
+	attrLoomTurnIndex           = "loom.turn.index"
+	attrLoomLLMPurpose          = "loom.llm.purpose"
+	attrLoomCloseStatus         = "loom.close.status"
+	attrLoomCancelled           = "loom.cancelled"
+)
+
+// otelMessage and otelPart decode the gen_ai.input.messages and gen_ai.output.messages
+// JSON a span carries.
+type otelMessage struct {
+	Role  string     `json:"role"`
+	Parts []otelPart `json:"parts"`
+}
+
+type otelPart struct {
+	Type      string         `json:"type"`
+	Content   string         `json:"content"`
+	Name      string         `json:"name"`
+	Arguments jsontext.Value `json:"arguments"`
+	Response  string         `json:"response"`
+}
 
 // installRecorder routes the global tracer into an in-memory recorder for one test.
 func installRecorder(t *testing.T) *tracetest.SpanRecorder {
@@ -30,7 +79,7 @@ func installRecorder(t *testing.T) *tracetest.SpanRecorder {
 	otel.SetTracerProvider(tp)
 	t.Cleanup(func() {
 		otel.SetTracerProvider(prev)
-		_ = tp.Shutdown(context.Background())
+		_ = tp.Shutdown(t.Context())
 	})
 	return rec
 }
@@ -55,45 +104,54 @@ func spansByKind(rec *tracetest.SpanRecorder) map[string][]sdktrace.ReadOnlySpan
 func runTracedTurn(t *testing.T, capture bool) *tracetest.SpanRecorder {
 	t.Helper()
 	rec := installRecorder(t)
-	model := &mockChatModel{chunks: []*Chunk{
-		{ReasoningContentDelta: "let me look"},
-		{ContentDelta: "checking"},
-		{ToolCallDeltas: []ToolCallDelta{{Index: 0, ID: "call-1", Name: "lookup", Arguments: `{}`}}},
-		{FinishReason: FinishReasonToolCalls, Usage: &Usage{PromptTokens: 10, CompletionTokens: 5, CachedTokens: 2, ReasoningTokens: 3}},
+	model := &mockChatModel{chunks: []*loom.Chunk{
+		{ReasoningContentDelta: "let me look", ContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""},
+		{ContentDelta: "checking", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""},
+		{ToolCallDeltas: []loom.ToolCallDelta{{Index: 0, ID: "call-1", Name: "lookup", Arguments: `{}`}}, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, FinishReason: "", Usage: nil, Model: ""},
+		{FinishReason: loom.FinishReasonToolCalls, Usage: &loom.Usage{PromptTokens: 10, CompletionTokens: 5, CachedTokens: 2, ReasoningTokens: 3, ReasoningTokensKnown: false, TotalTokens: 0}, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Model: ""},
 	}}
-	tool := NewArgsTool(MustArgsContract("lookup"), "Looks things up.", func(context.Context, Args) (string, error) { return "found it", nil })
-	registry := NewToolRegistry(tool)
+	tool := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Looks things up.", func(context.Context, loom.Args) (string, error) { return "found it", nil })
+	registry := loom.NewToolRegistry(tool)
 	temp := 0.2
-	_, err := Run(context.Background(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-		return w.Step(ctx, "research", func(ctx context.Context, s Step) error {
-			resp, err := StreamLLMToStep(ctx, s, "react.main", model, ChatRequest{
-				Messages: []Message{
-					{Role: RoleSystem, Parts: []ContentPart{TextPart("be precise")}},
-					{Role: RoleUser, Parts: []ContentPart{TextPart("what is x?"), ImagePart("https://example.com/x.png", "")}},
-					{Role: RoleAssistant, ReasoningContent: "earlier thought", ToolCalls: []ToolCall{{ID: "old", Name: "lookup", Arguments: "not json"}}},
-					{Role: RoleTool, ToolCallID: "old", Parts: []ContentPart{TextPart("old result")}},
+	_, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		return w.Step(ctx, "research", func(ctx context.Context, s loom.Step) error {
+			resp, err := loom.StreamLLMToStep(ctx, s, "react.main", model, loom.ChatRequest{
+				Messages: []loom.Message{
+					{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart("be precise")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+					{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("what is x?"), loom.ImagePart("https://example.com/x.png", "")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+					{Role: loom.RoleAssistant, ReasoningContent: "earlier thought", ToolCalls: []loom.ToolCall{{ID: "old", Name: "lookup", Arguments: "not json"}}, Parts: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+					{Role: loom.RoleTool, ToolCallID: "old", Parts: []loom.ContentPart{loom.TextPart("old result")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""},
 				},
-				Tools:       []*ToolInfo{{Name: "lookup", Description: "Looks things up."}},
-				ToolChoice:  &ToolChoice{Mode: ToolChoiceAuto},
-				Temperature: &temp,
-				Stop:        []string{"END"},
+				Tools:            []*loom.ToolInfo{{Name: "lookup", Description: "Looks things up.", Parameters: nil, Billable: false, EndsToolPhase: false}},
+				ToolChoice:       &loom.ToolChoice{Mode: loom.ToolChoiceAuto, Name: ""},
+				Temperature:      &temp,
+				Stop:             []string{"END"},
+				TopP:             nil,
+				MaxTokens:        nil,
+				Reasoning:        loom.Reasoning{Mode: "", Effort: ""},
+				ResponseFormat:   "",
+				StructuredOutput: nil,
 			})
 			if err != nil {
 				return err
 			}
-			if _, err := ExecuteToolCalls(ctx, s, registry, resp.ToolCalls); err != nil {
-				return err
+			if _, executeToolCallsErr := loom.ExecuteToolCalls(ctx, s, registry, resp.ToolCalls); executeToolCallsErr != nil {
+				return executeToolCallsErr
 			}
 			return w.FinalAnswer(ctx, "x is found")
 		})
-	}, RunOptions{
+	}, loom.RunOptions{
 		ConversationID: "conv-1",
 		TurnIndex:      4,
-		Input:          TextUserMessage("what is x?"),
+		Input:          loom.TextUserMessage("what is x?"),
 		CaptureContent: capture,
 		AgentName:      "react",
 		Metadata:       map[string]string{"chat_mode": "m1"},
 		SpanAttributes: []attribute.KeyValue{attribute.String("gen_ai.user.id", "acct-9")},
+		Sinks:          nil,
+		History:        nil,
+		OnSinkErr:      nil,
+		StrictSink:     false,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +159,7 @@ func runTracedTurn(t *testing.T, capture bool) *tracetest.SpanRecorder {
 	return rec
 }
 
+//nolint:paralleltest // installs the process-wide OpenTelemetry TracerProvider the spans are read from
 func TestTraceHierarchyFollowsGenAISemconv(t *testing.T) {
 	rec := runTracedTurn(t, true)
 	kinds := spansByKind(rec)
@@ -124,17 +183,29 @@ func TestTraceHierarchyFollowsGenAISemconv(t *testing.T) {
 		}
 	}
 
+	assertAgentSpanAttrs(t, agent)
+	assertLLMSpanAttrs(t, llm)
+	assertToolSpanAttrs(t, tool)
+}
+
+// assertAgentSpanAttrs checks the agent span's name, metadata, close status and captured content.
+func assertAgentSpanAttrs(t *testing.T, agent sdktrace.ReadOnlySpan) {
+	t.Helper()
 	a := spanAttrs(agent)
-	if a[attrGenAIAgentName].AsString() != "react" || a["loom.metadata.chat_mode"].AsString() != "m1" || a[attrLoomCloseStatus].AsString() != string(TurnStatusCompleted) {
+	if a[attrGenAIAgentName].AsString() != "react" || a["loom.metadata.chat_mode"].AsString() != "m1" || a[attrLoomCloseStatus].AsString() != string(loom.TurnStatusCompleted) {
 		t.Fatalf("agent attrs: %v", a)
 	}
 	if !strings.Contains(a[attrGenAIInputMessages].AsString(), "what is x?") || !strings.Contains(a[attrGenAIOutputMessages].AsString(), "x is found") {
 		t.Fatalf("agent content: %v", a)
 	}
+}
 
+// assertLLMSpanAttrs checks the llm span's input and output messages and its request and usage attributes.
+func assertLLMSpanAttrs(t *testing.T, llm sdktrace.ReadOnlySpan) {
+	t.Helper()
 	l := spanAttrs(llm)
 	var input []otelMessage
-	if err := json.Unmarshal([]byte(l[attrGenAIInputMessages].AsString()), &input); err != nil {
+	if err := jsonv2.Unmarshal([]byte(l[attrGenAIInputMessages].AsString()), &input); err != nil {
 		t.Fatal(err)
 	}
 	if len(input) != 4 || input[0].Role != "system" || input[1].Parts[1].Type != "uri" || input[2].Parts[0].Type != "reasoning" ||
@@ -142,7 +213,7 @@ func TestTraceHierarchyFollowsGenAISemconv(t *testing.T) {
 		t.Fatalf("input messages: %+v", input)
 	}
 	var output []otelMessage
-	if err := json.Unmarshal([]byte(l[attrGenAIOutputMessages].AsString()), &output); err != nil {
+	if err := jsonv2.Unmarshal([]byte(l[attrGenAIOutputMessages].AsString()), &output); err != nil {
 		t.Fatal(err)
 	}
 	if len(output) != 1 || output[0].Parts[0].Type != "reasoning" || output[0].Parts[1].Content != "checking" || output[0].Parts[2].Name != "lookup" {
@@ -153,13 +224,18 @@ func TestTraceHierarchyFollowsGenAISemconv(t *testing.T) {
 		l[attrGenAITimeToFirstTok].AsInt64() <= 0 || l[attrLoomLLMPurpose].AsString() != "react.main" {
 		t.Fatalf("llm attrs: %v", l)
 	}
+}
 
+// assertToolSpanAttrs checks the tool span's arguments, result, description and outcome.
+func assertToolSpanAttrs(t *testing.T, tool sdktrace.ReadOnlySpan) {
+	t.Helper()
 	tl := spanAttrs(tool)
 	if tl[attrGenAIToolArgs].AsString() != `{}` || tl[attrGenAIToolResult].AsString() != "found it" || tl[attrGenAIToolDesc].AsString() != "Looks things up." || tl[attrGenAIToolFinished].AsString() != "ok" {
 		t.Fatalf("tool attrs: %v", tl)
 	}
 }
 
+//nolint:paralleltest // installs the process-wide OpenTelemetry TracerProvider the spans are read from
 func TestTraceKeepsContentOutWhenNotCapturing(t *testing.T) {
 	rec := runTracedTurn(t, false)
 	for _, s := range rec.Ended() {
@@ -172,16 +248,17 @@ func TestTraceKeepsContentOutWhenNotCapturing(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // installs the process-wide OpenTelemetry TracerProvider the spans are read from
 func TestTraceRecordsFailures(t *testing.T) {
 	rec := installRecorder(t)
 	boom := errors.New("tool exploded")
-	tool := NewArgsTool(MustArgsContract("explode"), "Explodes.", func(context.Context, Args) (string, error) { return "partial", boom })
-	_, _ = Run(context.Background(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-		return w.Step(ctx, "", func(ctx context.Context, s Step) error {
-			_, _ = ExecuteToolCalls(ctx, s, NewToolRegistry(tool), []ToolCall{{ID: "c", Name: "explode", Arguments: "{}"}, {ID: "d", Name: "missing"}})
+	tool := loom.NewArgsTool(loom.MustArgsContract("explode"), "Explodes.", func(context.Context, loom.Args) (string, error) { return "partial", boom })
+	_, _ = loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		return w.Step(ctx, "", func(ctx context.Context, s loom.Step) error {
+			_, _ = loom.ExecuteToolCalls(ctx, s, loom.NewToolRegistry(tool), []loom.ToolCall{{ID: "c", Name: "explode", Arguments: "{}"}, {ID: "d", Name: "missing", Arguments: ""}})
 			return errors.New("step failed")
 		})
-	}, RunOptions{ConversationID: "conv-err", CaptureContent: true})
+	}, loom.RunOptions{ConversationID: "conv-err", CaptureContent: true, Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, AgentName: "", SpanAttributes: nil})
 	kinds := spansByKind(rec)
 	if len(kinds[spanKindTool]) != 2 {
 		t.Fatalf("tool spans: %d", len(kinds[spanKindTool]))
@@ -196,42 +273,43 @@ func TestTraceRecordsFailures(t *testing.T) {
 		t.Fatal("step error not recorded")
 	}
 	agent := spanAttrs(kinds[spanKindAgent][0])
-	if agent[attrLoomCloseStatus].AsString() != string(TurnStatusFailed) || agent[attrErrorType].AsString() == "" {
+	if agent[attrLoomCloseStatus].AsString() != string(loom.TurnStatusFailed) || agent[attrErrorType].AsString() == "" {
 		t.Fatalf("agent: %v", agent)
 	}
 }
 
 func TestWithSpanAttributesAppends(t *testing.T) {
-	ctx := WithSpanAttributes(context.Background())
-	if len(SpanAttributesFrom(ctx)) != 0 {
+	t.Parallel()
+
+	ctx := loom.WithSpanAttributes(t.Context())
+	if len(loom.SpanAttributesFrom(ctx)) != 0 {
 		t.Fatal("empty WithSpanAttributes added attributes")
 	}
-	ctx = WithSpanAttributes(ctx, attribute.String("a", "1"))
-	ctx = WithSpanAttributes(ctx, attribute.String("b", "2"))
-	if got := SpanAttributesFrom(ctx); len(got) != 2 || got[1].Value.AsString() != "2" {
+	ctx = loom.WithSpanAttributes(ctx, attribute.String("a", "1"))
+	ctx = loom.WithSpanAttributes(ctx, attribute.String("b", "2"))
+	if got := loom.SpanAttributesFrom(ctx); len(got) != 2 || got[1].Value.AsString() != "2" {
 		t.Fatalf("attrs: %v", got)
 	}
-	if spanAttributesFrom(nil) != nil { //nolint:staticcheck // a nil ctx must not panic
+	if loom.SpanAttributesFrom(nil) != nil { //nolint:staticcheck // a nil ctx must not panic
 		t.Fatal("nil ctx")
 	}
 }
 
+//nolint:paralleltest // installs the process-wide OpenTelemetry TracerProvider the spans are read from
 func TestTracingTransportOpensClientSpansAndMasksAPIKeysOnly(t *testing.T) {
 	rec := installRecorder(t)
 	var gotTraceparent string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotTraceparent = r.Header.Get("Traceparent")
-		w.Header().Set("X-Request-Id", "req-123")
+		w.Header().Set("X-Request-ID", "req-123")
 		w.Header().Set("Set-Cookie", "session=abcdefghijklmnopqrstuvwxyz")
 		w.WriteHeader(http.StatusTeapot)
 	}))
-	defer srv.Close()
-
-	client := TracingHTTPClient(srv.Client())
-	if TracingTransport(client.Transport) != client.Transport {
+	client := loom.TracingHTTPClient(srv.Client())
+	if loom.TracingTransport(client.Transport) != client.Transport {
 		t.Fatal("double wrapping")
 	}
-	ctx, parent := loomTracer().Start(context.Background(), "call")
+	ctx, parent := otel.Tracer("loom-test").Start(t.Context(), "call")
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat?model=m", nil)
 	req.Header.Set("Authorization", "Bearer sk-1234567890abcdef")
 	req.Header.Set("X-Api-Key", "short")
@@ -255,33 +333,36 @@ func TestTracingTransportOpensClientSpansAndMasksAPIKeysOnly(t *testing.T) {
 	if httpSpan.SpanKind() != trace.SpanKindClient || httpSpan.Parent().SpanID() != parent.SpanContext().SpanID() || httpSpan.Name() != http.MethodPost {
 		t.Fatalf("http span: kind=%v name=%q", httpSpan.SpanKind(), httpSpan.Name())
 	}
-	all := ""
+	var all strings.Builder
 	for _, kv := range httpSpan.Attributes() {
-		all += string(kv.Key) + "=" + kv.Value.Emit() + "\n"
+		all.WriteString(string(kv.Key) + "=" + kv.Value.String() + "\n")
 	}
 	for _, leak := range []string{"Bearer sk-1234567890abcdef", "short\""} {
-		if strings.Contains(all, leak) {
-			t.Fatalf("api key leaked (%s):\n%s", leak, all)
+		if strings.Contains(all.String(), leak) {
+			t.Fatalf("api key leaked (%s):\n%s", leak, all.String())
 		}
 	}
 	for _, want := range []string{"Bearer sk-1***cdef(len=19)", "***(len=5)", "application/json", "req-123", "model=m",
 		"session=abcdefghijklmnopqrstuvwxyz", "tok-abcdefghijkl", "http.response.status_code=418", "http.request.method=POST"} {
-		if !strings.Contains(all, want) {
-			t.Fatalf("missing %q in:\n%s", want, all)
+		if !strings.Contains(all.String(), want) {
+			t.Fatalf("missing %q in:\n%s", want, all.String())
 		}
 	}
 
 	// Without a recording span the transport is a pass-through.
-	if _, err := client.Get(srv.URL); err != nil {
-		t.Fatal(err)
+	if _, getErr := client.Get(srv.URL); getErr != nil {
+		t.Fatal(getErr)
 	}
 	if len(rec.Ended()) != 2 {
 		t.Fatal("a request outside any span opened one")
 	}
 	// Transport errors end the CLIENT span with an error status.
-	ctx, parent = loomTracer().Start(context.Background(), "broken")
-	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:1/", nil)
-	if _, err := TracingHTTPClient(nil).Do(req); err == nil {
+	ctx, parent = otel.Tracer("loom-test").Start(t.Context(), "broken")
+	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, "http://upstream.invalid/", nil)
+	refusing := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("connection refused")
+	})}
+	if _, doErr := loom.TracingHTTPClient(refusing).Do(req); doErr == nil {
 		t.Fatal("expected a connection error")
 	}
 	parent.End()
@@ -290,19 +371,26 @@ func TestTracingTransportOpensClientSpansAndMasksAPIKeysOnly(t *testing.T) {
 	}
 }
 
+// API keys are masked to their scheme, a few characters at each end and their length; a
+// value too short or shaped unlike a scheme and token is masked whole. Only the headers
+// providers put their keys in are masked.
 func TestMaskSecretAndRedactURL(t *testing.T) {
+	t.Parallel()
+
 	cases := map[string]string{
 		"Bearer abcdefghij": "Bearer abcd***ghij(len=10)",
 		"abc":               "***(len=3)",
 		"a=b c":             "***(len=5)",
 	}
 	for in, want := range cases {
-		if got := maskSecret(in); got != want {
-			t.Fatalf("maskSecret(%q) = %q, want %q", in, got, want)
+		got := loom.HeadersJSON(http.Header{"Authorization": {in}, "X-Api-Key": {in}, "X-Session-Token": {in}})
+		var decoded map[string][]string
+		if err := jsonv2.Unmarshal([]byte(got), &decoded); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !apiKeyHeaders["authorization"] || !apiKeyHeaders["x-api-key"] || apiKeyHeaders["x-session-token"] {
-		t.Fatal("apiKeyHeaders")
+		if decoded["Authorization"][0] != want || decoded["X-Api-Key"][0] != want || decoded["X-Session-Token"][0] != in {
+			t.Fatalf("HeadersJSON with %q = %s, want the key headers masked to %q", in, got, want)
+		}
 	}
 }
 
@@ -311,56 +399,60 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestTracingHTTPClientMovesTimeoutOntoTheRequest(t *testing.T) {
-	var seen context.Context
+	t.Parallel()
+
+	var seen *http.Request
 	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		seen = r.Context()
+		seen = r
 		if r.URL.Path == "/fail" {
 			return nil, errors.New("down")
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok")), Request: r}, nil
 	})
-	client := TracingHTTPClient(&http.Client{Transport: base, Timeout: time.Minute})
+	client := loom.TracingHTTPClient(&http.Client{Transport: base, Timeout: time.Minute})
 	if client.Timeout != 0 {
 		t.Fatal("Client.Timeout must move onto the request")
 	}
-	if TracingHTTPClient(client).Transport != client.Transport || TracingTransport(client.Transport) != client.Transport {
+	if loom.TracingHTTPClient(client).Transport != client.Transport || loom.TracingTransport(client.Transport) != client.Transport {
 		t.Fatal("double wrapping")
 	}
 	resp, err := client.Get("http://upstream.test/ok")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := seen.Deadline(); !ok {
+	if _, ok := seen.Context().Deadline(); !ok {
 		t.Fatal("request carries no deadline")
 	}
-	if _, err := io.ReadAll(resp.Body); err != nil || seen.Err() != nil {
-		t.Fatalf("draining the body must not cancel: %v %v", err, seen.Err())
+	if _, readAllErr := io.ReadAll(resp.Body); readAllErr != nil || seen.Context().Err() != nil {
+		t.Fatalf("draining the body must not cancel: %v %v", readAllErr, seen.Context().Err())
 	}
 	_ = resp.Body.Close()
-	if seen.Err() == nil {
+	if seen.Context().Err() == nil {
 		t.Fatal("closing the body must release the deadline")
 	}
-	if _, err := client.Get("http://upstream.test/fail"); err == nil || seen.Err() == nil {
+	if _, getErr := client.Get("http://upstream.test/fail"); getErr == nil || seen.Context().Err() == nil {
 		t.Fatal("a failed request must release the deadline")
 	}
 
 	// A read error releases the deadline too.
-	broken := TracingHTTPClient(&http.Client{Timeout: time.Minute, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		seen = r.Context()
+	broken := loom.TracingHTTPClient(&http.Client{Timeout: time.Minute, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		seen = r
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(iotest.ErrReader(errors.New("reset"))), Request: r}, nil
 	})})
 	resp, err = broken.Get("http://upstream.test/")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadAll(resp.Body); err == nil || seen.Err() == nil {
+	if _, readAllErr := io.ReadAll(resp.Body); readAllErr == nil || seen.Context().Err() == nil {
 		t.Fatal("a read error must release the deadline")
 	}
 }
 
 func TestTracingHTTPClientTimeoutStillFires(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
-		client := TracingHTTPClient(&http.Client{Timeout: time.Second, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		client := loom.TracingHTTPClient(&http.Client{Timeout: time.Second, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			<-r.Context().Done()
 			return nil, r.Context().Err()
 		})})
@@ -374,22 +466,27 @@ func TestTracingHTTPClientTimeoutStillFires(t *testing.T) {
 
 type idleCounter struct {
 	http.RoundTripper
+
 	closed int
 }
 
 func (c *idleCounter) CloseIdleConnections() { c.closed++ }
 
 func TestTracingHTTPClientForwardsCloseIdleConnections(t *testing.T) {
-	base := &idleCounter{RoundTripper: http.DefaultTransport}
-	TracingHTTPClient(&http.Client{Transport: base}).CloseIdleConnections()
-	TracingHTTPClient(&http.Client{Transport: base, Timeout: time.Second}).CloseIdleConnections()
+	t.Parallel()
+
+	base := &idleCounter{RoundTripper: http.DefaultTransport, closed: 0}
+	loom.TracingHTTPClient(&http.Client{Transport: base}).CloseIdleConnections()
+	loom.TracingHTTPClient(&http.Client{Transport: base, Timeout: time.Second}).CloseIdleConnections()
 	if base.closed != 2 {
 		t.Fatalf("CloseIdleConnections reached the base %d times, want 2", base.closed)
 	}
 }
 
 func TestHeadersJSONMasksOnlyAPIKeyHeaders(t *testing.T) {
-	got := HeadersJSON(http.Header{"authorization": {"Bearer sk-1234567890abcdef"}, "Cookie": {"session=abc"}})
+	t.Parallel()
+
+	got := loom.HeadersJSON(http.Header{"authorization": {"Bearer sk-1234567890abcdef"}, "Cookie": {"session=abc"}})
 	if got != `{"Authorization":["Bearer sk-1***cdef(len=19)"],"Cookie":["session=abc"]}` {
 		t.Fatalf("HeadersJSON = %s", got)
 	}

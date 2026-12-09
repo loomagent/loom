@@ -1,4 +1,4 @@
-package loom
+package loom_test
 
 import (
 	"context"
@@ -8,26 +8,28 @@ import (
 	"slices"
 	"testing"
 	"testing/synctest"
+
+	"github.com/loomagent/loom"
 )
 
 type finalStreamModel struct {
-	frames     []*Chunk
+	frames     []*loom.Chunk
 	err        error
 	streamErr  error
 	beforeRecv func(int)
-	caps       ModelCapabilities
+	caps       loom.ModelCapabilities
 }
 
-func (*finalStreamModel) Name() string                      { return "test/final" }
-func (m *finalStreamModel) Capabilities() ModelCapabilities { return m.caps }
-func (*finalStreamModel) Chat(context.Context, ChatRequest) (*ChatResponse, error) {
+func (*finalStreamModel) Name() string                           { return "test/final" }
+func (m *finalStreamModel) Capabilities() loom.ModelCapabilities { return m.caps }
+func (*finalStreamModel) Chat(context.Context, loom.ChatRequest) (*loom.ChatResponse, error) {
 	return nil, errors.New("streaming required")
 }
-func (m *finalStreamModel) Stream(context.Context, ChatRequest) (Stream, error) {
+func (m *finalStreamModel) Stream(context.Context, loom.ChatRequest) (loom.Stream, error) {
 	if m.streamErr != nil {
 		return nil, m.streamErr
 	}
-	return &finalFrameStream{model: m}, nil
+	return &finalFrameStream{model: m, index: 0}, nil
 }
 
 type finalFrameStream struct {
@@ -35,7 +37,7 @@ type finalFrameStream struct {
 	index int
 }
 
-func (s *finalFrameStream) Recv() (*Chunk, error) {
+func (s *finalFrameStream) Recv() (*loom.Chunk, error) {
 	if s.model.beforeRecv != nil {
 		s.model.beforeRecv(s.index)
 	}
@@ -52,142 +54,172 @@ func (s *finalFrameStream) Recv() (*Chunk, error) {
 func (*finalFrameStream) Close() error { return nil }
 
 func TestUserFinalResponseStreamsOptionalReasoningAndContent(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name          string
-		frames        []*Chunk
+		frames        []*loom.Chunk
 		wantReasoning string
-		wantKinds     []ItemKind
+		wantKinds     []loom.ItemKind
 		wantChunks    []string
 	}{
-		{"without_reasoning", []*Chunk{{ContentDelta: "hello"}, {ContentDelta: " world"}}, "", []ItemKind{ItemKindFinalAnswer}, []string{"hello", " world"}},
-		{"with_reasoning", []*Chunk{{ReasoningContentDelta: "think"}, {ReasoningContentDelta: " carefully"}, {ContentDelta: "hello"}, {ContentDelta: " world"}}, "think carefully", []ItemKind{ItemKindReasoning, ItemKindFinalAnswer}, []string{"think", " carefully", "hello", " world"}},
-		{"mixed_frame", []*Chunk{{ReasoningContentDelta: "think", ContentDelta: "hello"}, {ContentDelta: " world"}}, "think", []ItemKind{ItemKindReasoning, ItemKindFinalAnswer}, []string{"think", "hello", " world"}},
-		{"interleaved", []*Chunk{{ContentDelta: "hello"}, {ReasoningContentDelta: "think"}, {ContentDelta: " world"}}, "think", []ItemKind{ItemKindFinalAnswer, ItemKindReasoning}, []string{"hello", "think", " world"}},
+		{"without_reasoning", []*loom.Chunk{{ContentDelta: "hello", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}, {ContentDelta: " world", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}}, "", []loom.ItemKind{loom.ItemKindFinalAnswer}, []string{"hello", " world"}},
+		{"with_reasoning", []*loom.Chunk{{ReasoningContentDelta: "think", ContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}, {ReasoningContentDelta: " carefully", ContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}, {ContentDelta: "hello", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}, {ContentDelta: " world", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}}, "think carefully", []loom.ItemKind{loom.ItemKindReasoning, loom.ItemKindFinalAnswer}, []string{"think", " carefully", "hello", " world"}},
+		{"mixed_frame", []*loom.Chunk{{ReasoningContentDelta: "think", ContentDelta: "hello", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}, {ContentDelta: " world", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}}, "think", []loom.ItemKind{loom.ItemKindReasoning, loom.ItemKindFinalAnswer}, []string{"think", "hello", " world"}},
+		{"interleaved", []*loom.Chunk{{ContentDelta: "hello", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}, {ReasoningContentDelta: "think", ContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}, {ContentDelta: " world", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}}, "think", []loom.ItemKind{loom.ItemKindFinalAnswer, loom.ItemKindReasoning}, []string{"hello", "think", " world"}},
 	} {
 		t.Run("user_"+tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			synctest.Test(t, func(t *testing.T) {
 				// Given provider frames with optional reasoning, including a mixed frame.
-				sink := NewMemorySink()
-				frames := append(slices.Clone(tc.frames), &Chunk{FinishReason: FinishReasonStop, Model: "test/final", ReasoningDetails: jsontext.Value(`[{"type":"reasoning","data":"opaque"}]`), Usage: &Usage{PromptTokens: 2, CompletionTokens: 3, TotalTokens: 5}})
-				model := &finalStreamModel{frames: frames}
+				sink := loom.NewMemorySink()
+				frames := append(slices.Clone(tc.frames), &loom.Chunk{FinishReason: loom.FinishReasonStop, Model: "test/final", ReasoningDetails: jsontext.Value(`[{"type":"reasoning","data":"opaque"}]`), Usage: &loom.Usage{PromptTokens: 2, CompletionTokens: 3, TotalTokens: 5, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false}, ContentDelta: "", ReasoningContentDelta: "", ToolCallDeltas: nil})
+				model := &finalStreamModel{frames: frames, err: nil, streamErr: nil, beforeRecv: nil, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
 				model.beforeRecv = func(next int) {
 					// Then all preceding nonempty deltas are visible before another frame is read.
-					var want []string
-					for _, frame := range frames[:next] {
-						if frame.ReasoningContentDelta != "" {
-							want = append(want, frame.ReasoningContentDelta)
-						}
-						if frame.ContentDelta != "" {
-							want = append(want, frame.ContentDelta)
-						}
-					}
-					var got []string
-					for _, event := range sink.DeltaEvents() {
-						got = append(got, event.Chunk)
-					}
-					if !slices.Equal(got, want) {
-						t.Errorf("deltas delayed: got=%v want=%v", got, want)
-					}
+					assertDeltasDelivered(t, sink, frames[:next])
 				}
-				var response *ChatResponse
+				var response *loom.ChatResponse
 				// When the user requests the final response through the real Turn writer.
-				turn, err := Run(t.Context(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
+				turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 					var err error
-					response, err = StreamLLMToFinalAnswer(ctx, w, "final", model, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("task")}}}, Reasoning: Reasoning{Mode: ReasoningModeEnabled}})
+					response, err = loom.StreamLLMToFinalAnswer(ctx, w, "final", model, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
 					return err
-				}, RunOptions{ConversationID: tc.name, Sinks: []Sink{sink}, StrictSink: true})
-				if err != nil || turn.Status != TurnStatusCompleted {
-					t.Fatalf("turn=%+v err=%v", turn, err)
-				}
-				if response.Content != "hello world" || response.ReasoningContent != tc.wantReasoning || string(response.ReasoningDetails) != `[{"type":"reasoning","data":"opaque"}]` {
-					t.Fatalf("response=%+v", response)
-				}
-				var kinds []ItemKind
-				for _, item := range turn.Items {
-					kinds = append(kinds, item.Kind)
-				}
-				if !slices.Equal(kinds, tc.wantKinds) {
-					t.Fatalf("items=%v", kinds)
-				}
-				if turn.Usage.TotalTokens != 5 || len(sink.LLMCalls()) != 1 {
-					t.Fatalf("usage=%+v calls=%v", turn.Usage, sink.LLMCalls())
-				}
+				}, loom.RunOptions{ConversationID: tc.name, Sinks: []loom.Sink{sink}, StrictSink: true, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, CaptureContent: false, AgentName: "", SpanAttributes: nil})
+				assertFinalResponseCommitted(t, turn, err, response, tc.wantReasoning, tc.wantKinds, sink)
 			})
 		})
 	}
 }
 
 func TestUserFinalStreamFailuresCannotCommit(t *testing.T) {
+	t.Parallel()
+
 	broken := errors.New("provider disconnected")
 	for _, tc := range []struct {
 		name    string
-		frames  []*Chunk
+		frames  []*loom.Chunk
 		recvErr error
 		want    error
 	}{
-		{"empty", []*Chunk{{FinishReason: FinishReasonStop}}, nil, ErrEmptyFinalAnswer},
-		{"reasoning_only", []*Chunk{{ReasoningContentDelta: "think", FinishReason: FinishReasonStop}}, nil, ErrEmptyFinalAnswer},
-		{"whitespace", []*Chunk{{ContentDelta: " ", FinishReason: FinishReasonStop}}, nil, ErrEmptyFinalAnswer},
-		{"truncated", []*Chunk{{ContentDelta: "partial", FinishReason: FinishReasonLength}}, nil, ErrOutputTruncated},
-		{"filtered", []*Chunk{{ContentDelta: "partial", FinishReason: FinishReasonContentFilter}}, nil, ErrContentFilter},
-		{"tool_finish", []*Chunk{{ContentDelta: "partial", FinishReason: FinishReasonToolCalls}}, nil, ErrToolCallInFinalAnswer},
-		{"tool_delta", []*Chunk{{ContentDelta: "partial"}, {ToolCallDeltas: []ToolCallDelta{{Name: "unexpected"}}}}, nil, ErrToolCallInFinalAnswer},
-		{"missing_stop", []*Chunk{{ContentDelta: "partial"}}, nil, nil},
-		{"unknown_stop", []*Chunk{{ContentDelta: "partial", FinishReason: "unknown"}}, nil, nil},
-		{"broken_reasoning", []*Chunk{{ReasoningContentDelta: "partial"}}, broken, broken},
-		{"broken_answer", []*Chunk{{ContentDelta: "partial", Usage: &Usage{CompletionTokens: 2}}}, broken, broken},
-		{"nil_frames", []*Chunk{nil}, broken, broken},
+		{"empty", []*loom.Chunk{{FinishReason: loom.FinishReasonStop, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Usage: nil, Model: ""}}, nil, loom.ErrEmptyFinalAnswer},
+		{"reasoning_only", []*loom.Chunk{{ReasoningContentDelta: "think", FinishReason: loom.FinishReasonStop, ContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Usage: nil, Model: ""}}, nil, loom.ErrEmptyFinalAnswer},
+		{"whitespace", []*loom.Chunk{{ContentDelta: " ", FinishReason: loom.FinishReasonStop, ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Usage: nil, Model: ""}}, nil, loom.ErrEmptyFinalAnswer},
+		{"truncated", []*loom.Chunk{{ContentDelta: "partial", FinishReason: loom.FinishReasonLength, ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Usage: nil, Model: ""}}, nil, loom.ErrOutputTruncated},
+		{"filtered", []*loom.Chunk{{ContentDelta: "partial", FinishReason: loom.FinishReasonContentFilter, ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Usage: nil, Model: ""}}, nil, loom.ErrContentFilter},
+		{"tool_finish", []*loom.Chunk{{ContentDelta: "partial", FinishReason: loom.FinishReasonToolCalls, ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Usage: nil, Model: ""}}, nil, loom.ErrToolCallInFinalAnswer},
+		{"tool_delta", []*loom.Chunk{{ContentDelta: "partial", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}, {ToolCallDeltas: []loom.ToolCallDelta{{Name: "unexpected", Index: 0, ID: "", Arguments: ""}}, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, FinishReason: "", Usage: nil, Model: ""}}, nil, loom.ErrToolCallInFinalAnswer},
+		{"missing_stop", []*loom.Chunk{{ContentDelta: "partial", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}}, nil, nil},
+		{"unknown_stop", []*loom.Chunk{{ContentDelta: "partial", FinishReason: "unknown", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Usage: nil, Model: ""}}, nil, nil},
+		{"broken_reasoning", []*loom.Chunk{{ReasoningContentDelta: "partial", ContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}}, broken, broken},
+		{"broken_answer", []*loom.Chunk{{ContentDelta: "partial", Usage: &loom.Usage{CompletionTokens: 2, PromptTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Model: ""}}, broken, broken},
+		{"nil_frames", []*loom.Chunk{nil}, broken, broken},
 	} {
 		t.Run("user_"+tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			synctest.Test(t, func(t *testing.T) {
 				// Given an interrupted or invalid provider response, when it is consumed,
 				// then no successful final answer is committed, while partial text is retained.
-				model := &finalStreamModel{frames: tc.frames, err: tc.recvErr}
-				turn, err := Run(t.Context(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-					_, err := StreamLLMToFinalAnswer(ctx, w, "final", model, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("task")}}}, Reasoning: Reasoning{Mode: ReasoningModeDisabled}})
+				model := &finalStreamModel{frames: tc.frames, err: tc.recvErr, streamErr: nil, beforeRecv: nil, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+				turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+					_, err := loom.StreamLLMToFinalAnswer(ctx, w, "final", model, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
 					return err
-				}, RunOptions{ConversationID: tc.name})
-				if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) || turn.Status != TurnStatusFailed {
-					t.Fatalf("turn=%+v err=%v", turn, err)
-				}
-				for _, item := range turn.Items {
-					if item.Kind == ItemKindFinalAnswer && item.Status == ItemStatusCompleted {
-						t.Fatal("invalid answer committed")
-					}
-				}
-				if tc.name == "broken_answer" && turn.Usage.CompletionTokens != 2 {
-					t.Fatal("partial usage lost")
-				}
+				}, loom.RunOptions{ConversationID: tc.name, Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
+				assertFinalAnswerNotCommitted(t, tc.name, tc.want, turn, err)
 			})
 		})
 	}
 }
 
+// assertDeltasDelivered checks that the sink has seen exactly the nonempty reasoning and content
+// deltas of frames, in order.
+func assertDeltasDelivered(t *testing.T, sink *loom.MemorySink, frames []*loom.Chunk) {
+	t.Helper()
+	var want []string
+	for _, frame := range frames {
+		if frame.ReasoningContentDelta != "" {
+			want = append(want, frame.ReasoningContentDelta)
+		}
+		if frame.ContentDelta != "" {
+			want = append(want, frame.ContentDelta)
+		}
+	}
+	var got []string
+	for _, event := range sink.DeltaEvents() {
+		got = append(got, event.Chunk)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("deltas delayed: got=%v want=%v", got, want)
+	}
+}
+
+// assertFinalResponseCommitted checks that the streamed final answer completed the turn with the
+// expected content, reasoning, items and usage.
+func assertFinalResponseCommitted(t *testing.T, turn *loom.Turn, err error, response *loom.ChatResponse, wantReasoning string, wantKinds []loom.ItemKind, sink *loom.MemorySink) {
+	t.Helper()
+	if err != nil || turn.Status != loom.TurnStatusCompleted {
+		t.Fatalf("turn=%+v err=%v", turn, err)
+	}
+	if response.Content != "hello world" || response.ReasoningContent != wantReasoning || string(response.ReasoningDetails) != `[{"type":"reasoning","data":"opaque"}]` {
+		t.Fatalf("response=%+v", response)
+	}
+	var kinds []loom.ItemKind
+	for _, item := range turn.Items {
+		kinds = append(kinds, item.Kind)
+	}
+	if !slices.Equal(kinds, wantKinds) {
+		t.Fatalf("items=%v", kinds)
+	}
+	if turn.Usage.TotalTokens != 5 || len(sink.LLMCalls()) != 1 {
+		t.Fatalf("usage=%+v calls=%v", turn.Usage, sink.LLMCalls())
+	}
+}
+
+// assertFinalAnswerNotCommitted checks that a failed final stream fails the turn without
+// committing a final answer, while partial usage is retained.
+func assertFinalAnswerNotCommitted(t *testing.T, name string, want error, turn *loom.Turn, err error) {
+	t.Helper()
+	if err == nil || (want != nil && !errors.Is(err, want)) || turn.Status != loom.TurnStatusFailed {
+		t.Fatalf("turn=%+v err=%v", turn, err)
+	}
+	for _, item := range turn.Items {
+		if item.Kind == loom.ItemKindFinalAnswer && item.Status == loom.ItemStatusCompleted {
+			t.Fatal("invalid answer committed")
+		}
+	}
+	if name == "broken_answer" && turn.Usage.CompletionTokens != 2 {
+		t.Fatal("partial usage lost")
+	}
+}
+
 type finalFailSink struct {
-	*MemorySink
+	*loom.MemorySink
+
 	at  string
 	err error
 }
 
-func (s *finalFailSink) ItemStarted(ctx context.Context, e ItemStartedEvent) error {
+func (s *finalFailSink) ItemStarted(ctx context.Context, e loom.ItemStartedEvent) error {
 	if s.at == "start" {
 		return s.err
 	}
 	return s.MemorySink.ItemStarted(ctx, e)
 }
-func (s *finalFailSink) ItemDelta(ctx context.Context, e ItemDeltaEvent) error {
+func (s *finalFailSink) ItemDelta(ctx context.Context, e loom.ItemDeltaEvent) error {
 	if s.at == "delta" {
 		return s.err
 	}
 	return s.MemorySink.ItemDelta(ctx, e)
 }
-func (s *finalFailSink) ItemFinished(ctx context.Context, e ItemFinishedEvent) error {
+func (s *finalFailSink) ItemFinished(ctx context.Context, e loom.ItemFinishedEvent) error {
 	if s.at == "finish" {
 		return s.err
 	}
 	return s.MemorySink.ItemFinished(ctx, e)
 }
-func (s *finalFailSink) LLMCalled(ctx context.Context, e LLMCalledEvent) error {
+func (s *finalFailSink) LLMCalled(ctx context.Context, e loom.LLMCalledEvent) error {
 	if s.at == "usage" {
 		return s.err
 	}
@@ -195,19 +227,23 @@ func (s *finalFailSink) LLMCalled(ctx context.Context, e LLMCalledEvent) error {
 }
 
 func TestUserPersistenceFailureDoesNotReportSuccessfulAnswer(t *testing.T) {
+	t.Parallel()
+
 	for _, at := range []string{"start", "delta", "finish", "usage"} {
 		t.Run("user_"+at, func(t *testing.T) {
+			t.Parallel()
+
 			synctest.Test(t, func(t *testing.T) {
 				// Given a mandatory sink that cannot persist an event, when streaming,
 				// then the turn fails with the sink error rather than claiming delivery.
 				failed := errors.New("storage unavailable")
-				sink := &finalFailSink{MemorySink: NewMemorySink(), at: at, err: failed}
-				model := &finalStreamModel{frames: []*Chunk{{ContentDelta: "answer", FinishReason: FinishReasonStop, Usage: &Usage{CompletionTokens: 1}}}}
-				turn, err := Run(t.Context(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-					_, err := StreamLLMToFinalAnswer(ctx, w, "final", model, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("task")}}}, Reasoning: Reasoning{Mode: ReasoningModeDisabled}})
+				sink := &finalFailSink{MemorySink: loom.NewMemorySink(), at: at, err: failed}
+				model := &finalStreamModel{frames: []*loom.Chunk{{ContentDelta: "answer", FinishReason: loom.FinishReasonStop, Usage: &loom.Usage{CompletionTokens: 1, PromptTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, Model: ""}}, err: nil, streamErr: nil, beforeRecv: nil, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+				turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+					_, err := loom.StreamLLMToFinalAnswer(ctx, w, "final", model, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
 					return err
-				}, RunOptions{ConversationID: at, Sinks: []Sink{sink}, StrictSink: true})
-				if !errors.Is(err, failed) || turn.Status != TurnStatusFailed || !errors.Is(turn.CloseReason.Cause, failed) {
+				}, loom.RunOptions{ConversationID: at, Sinks: []loom.Sink{sink}, StrictSink: true, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, CaptureContent: false, AgentName: "", SpanAttributes: nil})
+				if !errors.Is(err, failed) || turn.Status != loom.TurnStatusFailed || !errors.Is(turn.CloseReason.Cause, failed) {
 					t.Fatalf("turn=%+v err=%v", turn, err)
 				}
 			})
@@ -216,88 +252,94 @@ func TestUserPersistenceFailureDoesNotReportSuccessfulAnswer(t *testing.T) {
 }
 
 func TestUserCancellationKeepsPartialAnswerUncommitted(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		// Given a response canceled after its first content delta, when the stream
 		// ends, then cancellation remains the terminal state and the partial item is canceled.
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		model := &finalStreamModel{frames: []*Chunk{{ContentDelta: "partial"}}, beforeRecv: func(index int) {
+		model := &finalStreamModel{frames: []*loom.Chunk{{ContentDelta: "partial", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""}}, beforeRecv: func(index int) {
 			if index == 1 {
 				cancel()
 			}
-		}}
-		turn, err := Run(ctx, func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-			_, err := StreamLLMToFinalAnswer(ctx, w, "final", model, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("task")}}}, Reasoning: Reasoning{Mode: ReasoningModeDisabled}})
+		}, err: nil, streamErr: nil, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+		turn, err := loom.Run(ctx, func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+			_, err := loom.StreamLLMToFinalAnswer(ctx, w, "final", model, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
 			return err
-		}, RunOptions{ConversationID: "canceled"})
-		if err != nil || turn.Status != TurnStatusCancelled || turn.Items[0].Status != ItemStatusCancelled || turn.Items[0].Text != "partial" {
+		}, loom.RunOptions{ConversationID: "canceled", Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
+		if err != nil || turn.Status != loom.TurnStatusCancelled || turn.Items[0].Status != loom.ItemStatusCancelled || turn.Items[0].Text != "partial" {
 			t.Fatalf("turn=%+v err=%v", turn, err)
 		}
 	})
 }
 
 func TestUserFinalRequestValidation(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		// Given a final request, unsupported configuration is rejected before any model stream.
-		model := &finalStreamModel{streamErr: errors.New("stream unavailable")}
-		_, err := StreamLLMToFinalAnswer(t.Context(), nil, "final", model, ChatRequest{})
+		model := &finalStreamModel{streamErr: errors.New("stream unavailable"), frames: nil, err: nil, beforeRecv: nil, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+		_, err := loom.StreamLLMToFinalAnswer(t.Context(), nil, "final", model, loom.ChatRequest{Messages: nil, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil})
 		if err == nil {
 			t.Fatal("nil writer accepted")
 		}
-		_, _ = Run(t.Context(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-			for _, req := range []ChatRequest{
-				{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("task")}}}, Tools: []*ToolInfo{{Name: "lookup"}}},
-				{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("task")}}}, ToolChoice: &ToolChoice{Mode: ToolChoiceRequired}},
-				{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("task")}}}},
+		_, _ = loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+			for _, req := range []loom.ChatRequest{
+				{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: []*loom.ToolInfo{{Name: "lookup", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil},
+				{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, ToolChoice: &loom.ToolChoice{Mode: loom.ToolChoiceRequired, Name: ""}, Tools: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil},
+				{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil},
 			} {
-				if _, err := StreamLLMToFinalAnswer(ctx, w, "final", model, req); err == nil {
+				if _, streamLLMToFinalAnswerErr := loom.StreamLLMToFinalAnswer(ctx, w, "final", model, req); streamLLMToFinalAnswerErr == nil {
 					t.Error("invalid request accepted")
 				}
 			}
-			if _, err := StreamLLMToFinalAnswer(ctx, w, "final", nil, ChatRequest{}); err == nil {
+			if _, streamLLMToFinalAnswerErr := loom.StreamLLMToFinalAnswer(ctx, w, "final", nil, loom.ChatRequest{Messages: nil, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil}); streamLLMToFinalAnswerErr == nil {
 				t.Error("nil model accepted")
 			}
 			canceled, cancel := context.WithCancel(ctx)
 			cancel()
-			req := ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("task")}}}, Reasoning: Reasoning{Mode: ReasoningModeDisabled}}
-			if _, err := StreamLLMToFinalAnswer(canceled, w, "final", model, req); !errors.Is(err, context.Canceled) {
-				t.Errorf("err=%v", err)
+			req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
+			if _, streamLLMToFinalAnswerErr := loom.StreamLLMToFinalAnswer(canceled, w, "final", model, req); !errors.Is(streamLLMToFinalAnswerErr, context.Canceled) {
+				t.Errorf("err=%v", streamLLMToFinalAnswerErr)
 			}
-			if _, err := StreamLLMToFinalAnswer(ctx, w, "final", model, req); !errors.Is(err, model.streamErr) {
-				t.Errorf("err=%v", err)
+			if _, streamLLMToFinalAnswerErr := loom.StreamLLMToFinalAnswer(ctx, w, "final", model, req); !errors.Is(streamLLMToFinalAnswerErr, model.streamErr) {
+				t.Errorf("err=%v", streamLLMToFinalAnswerErr)
 			}
 			return nil
-		}, RunOptions{ConversationID: "validation"})
+		}, loom.RunOptions{ConversationID: "validation", Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 	})
 }
 
 func TestUserCannotStartAnotherFinalResponseAfterCommit(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		// Given an already committed answer, when another generation is requested,
 		// then the writer refuses it before contacting the model.
-		model := &finalStreamModel{streamErr: errors.New("model must not be contacted")}
-		turn, err := Run(t.Context(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-			req := ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("task")}}}, Reasoning: Reasoning{Mode: ReasoningModeDisabled}}
-			return w.StreamFinalAnswer(ctx, func(fs FinalAnswerStream) error {
-				if _, err := StreamLLMToFinalAnswer(ctx, w, "final", model, req); !errors.Is(err, ErrFinalAnswerInProgress) {
+		model := &finalStreamModel{streamErr: errors.New("model must not be contacted"), frames: nil, err: nil, beforeRecv: nil, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+		turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+			req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
+			return w.StreamFinalAnswer(ctx, func(fs loom.FinalAnswerStream) error {
+				if _, err := loom.StreamLLMToFinalAnswer(ctx, w, "final", model, req); !errors.Is(err, loom.ErrFinalAnswerInProgress) {
 					t.Errorf("err=%v", err)
 				}
 				return fs.AppendText(ctx, "committed")
 			})
-		}, RunOptions{ConversationID: "busy-final"})
-		if err != nil || turn.Status != TurnStatusCompleted {
+		}, loom.RunOptions{ConversationID: "busy-final", Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
+		if err != nil || turn.Status != loom.TurnStatusCompleted {
 			t.Fatalf("turn=%+v err=%v", turn, err)
 		}
-		_, err = Run(t.Context(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-			if err := w.FinalAnswer(ctx, "committed"); err != nil {
-				return err
+		_, err = loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+			if finalAnswerErr := w.FinalAnswer(ctx, "committed"); finalAnswerErr != nil {
+				return finalAnswerErr
 			}
-			_, err := StreamLLMToFinalAnswer(ctx, w, "final", model, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("task")}}}, Reasoning: Reasoning{Mode: ReasoningModeDisabled}})
-			if !errors.Is(err, ErrTurnClosed) {
-				t.Errorf("err=%v", err)
+			_, streamLLMToFinalAnswerErr := loom.StreamLLMToFinalAnswer(ctx, w, "final", model, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
+			if !errors.Is(streamLLMToFinalAnswerErr, loom.ErrTurnClosed) {
+				t.Errorf("err=%v", streamLLMToFinalAnswerErr)
 			}
 			return nil
-		}, RunOptions{ConversationID: "sealed-final"})
+		}, loom.RunOptions{ConversationID: "sealed-final", Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 		if err != nil {
 			t.Fatal(err)
 		}

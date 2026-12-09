@@ -76,7 +76,7 @@ const (
 var ErrAttemptTimeout = errors.New("loom: model attempt timeout")
 
 // AttemptTimeoutError keeps the original text of a single attempt's timeout and exposes
-// ErrAttemptTimeout through Unwrap, so the underlying context.DeadlineExceeded is not
+// ErrAttemptTimeout through Unwrap, so the underlying [context.DeadlineExceeded] is not
 // mistaken for the parent's own deadline.
 type AttemptTimeoutError struct {
 	Timeout time.Duration
@@ -192,6 +192,8 @@ func DefaultRetryConfig() *RetryConfig {
 		InitialBackoff:      time.Second,
 		MaxBackoff:          30 * time.Second,
 		PerCallTimeout:      5 * time.Minute,
+		AttemptLimiter:      nil,
+		AttemptMeta:         AttemptMeta{ModelInfo: ModelInfo{Ref: ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""},
 	}
 }
 
@@ -231,8 +233,8 @@ func normalizedRetryConfig(config *RetryConfig) (*RetryConfig, error) {
 	if config == nil {
 		config = DefaultRetryConfig()
 	} else {
-		copy := *config
-		config = &copy
+		copied := *config
+		config = &copied
 		config.applyDefaults()
 	}
 	if err := config.validate(); err != nil {
@@ -295,29 +297,29 @@ func ChatWithRetry(
 			return nil, backoff.Permanent(acquireErr)
 		}
 		callCtx, cancel := context.WithTimeout(attemptCtx, cfg.PerCallTimeout)
-		resp, err := fn(callCtx)
+		resp, fnErr := fn(callCtx)
 		attemptCtxErr := callCtx.Err()
 		parentCtxErr := ctx.Err()
 		cancel()
-		if err != nil {
+		if fnErr != nil {
 			if parentCtxErr != nil {
 				lastClass = ErrorClassPermanent
-				finishAttempt(permit, AttemptResult{ErrorClass: lastClass, Err: parentCtxErr})
+				finishAttempt(permit, AttemptResult{ErrorClass: lastClass, Err: parentCtxErr, Success: false, RetryAfter: 0, ServiceUnavailable: false})
 				return nil, backoff.Permanent(parentCtxErr)
 			}
 			// While the parent ctx is still live, a deadline or cancellation inside the
 			// model call belongs to this attempt, not to the whole task.
-			if attemptCtxErr != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-				err = &AttemptTimeoutError{Timeout: cfg.PerCallTimeout, Cause: err}
+			if attemptCtxErr != nil || errors.Is(fnErr, context.DeadlineExceeded) || errors.Is(fnErr, context.Canceled) {
+				fnErr = &AttemptTimeoutError{Timeout: cfg.PerCallTimeout, Cause: fnErr}
 				lastClass = ErrorClassTransient
-				finishAttempt(permit, AttemptResult{ErrorClass: lastClass, Err: err})
-				return nil, classifyForBackoff(attemptCtx, err, ErrorClassTransient, cfg, &nonRateLimitAttempts, &rateLimitStarted)
+				finishAttempt(permit, AttemptResult{ErrorClass: lastClass, Err: fnErr, Success: false, RetryAfter: 0, ServiceUnavailable: false})
+				return nil, classifyForBackoff(attemptCtx, fnErr, ErrorClassTransient, cfg, &nonRateLimitAttempts, &rateLimitStarted)
 			}
-			lastClass = classifier.ClassifyError(err)
-			finishAttempt(permit, failedAttempt(classifier, lastClass, err))
-			return nil, classifyForBackoff(attemptCtx, err, lastClass, cfg, &nonRateLimitAttempts, &rateLimitStarted)
+			lastClass = classifier.ClassifyError(fnErr)
+			finishAttempt(permit, failedAttempt(classifier, lastClass, fnErr))
+			return nil, classifyForBackoff(attemptCtx, fnErr, lastClass, cfg, &nonRateLimitAttempts, &rateLimitStarted)
 		}
-		finishAttempt(permit, AttemptResult{Success: true})
+		finishAttempt(permit, AttemptResult{Success: true, ErrorClass: 0, Err: nil, RetryAfter: 0, ServiceUnavailable: false})
 		return resp, nil
 	},
 		backoff.WithBackOff(cfg.newBackoff()),
@@ -380,16 +382,16 @@ func StreamWithRetry(
 			lastClass = ErrorClassPermanent
 			return nil, backoff.Permanent(acquireErr)
 		}
-		stream, err := fn(attemptCtx)
-		if err != nil {
+		stream, fnErr := fn(attemptCtx)
+		if fnErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				lastClass = ErrorClassPermanent
-				finishAttempt(permit, AttemptResult{ErrorClass: lastClass, Err: ctxErr})
+				finishAttempt(permit, AttemptResult{ErrorClass: lastClass, Err: ctxErr, Success: false, RetryAfter: 0, ServiceUnavailable: false})
 				return nil, backoff.Permanent(ctxErr)
 			}
-			lastClass = classifier.ClassifyError(err)
-			finishAttempt(permit, failedAttempt(classifier, lastClass, err))
-			return nil, classifyForBackoff(attemptCtx, err, lastClass, cfg, &nonRateLimitAttempts, &rateLimitStarted)
+			lastClass = classifier.ClassifyError(fnErr)
+			finishAttempt(permit, failedAttempt(classifier, lastClass, fnErr))
+			return nil, classifyForBackoff(attemptCtx, fnErr, lastClass, cfg, &nonRateLimitAttempts, &rateLimitStarted)
 		}
 		// Probe the first frame: Stream() not returning an error does not mean the server
 		// accepted the request, because some providers only return a 4xx or 5xx body with
@@ -399,7 +401,7 @@ func StreamWithRetry(
 			_ = stream.Close()
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				lastClass = ErrorClassPermanent
-				finishAttempt(permit, AttemptResult{ErrorClass: lastClass, Err: ctxErr})
+				finishAttempt(permit, AttemptResult{ErrorClass: lastClass, Err: ctxErr, Success: false, RetryAfter: 0, ServiceUnavailable: false})
 				return nil, backoff.Permanent(ctxErr)
 			}
 			lastClass = classifier.ClassifyError(recvErr)
@@ -407,9 +409,9 @@ func StreamWithRetry(
 			return nil, classifyForBackoff(attemptCtx, recvErr, lastClass, cfg, &nonRateLimitAttempts, &rateLimitStarted)
 		}
 		firstEOF := errors.Is(recvErr, io.EOF)
-		wrapped := &prefixStream{inner: stream, first: first, firstEOF: firstEOF, permit: permit, classifier: classifier}
+		wrapped := &prefixStream{inner: stream, first: first, firstEOF: firstEOF, permit: permit, classifier: classifier, firstConsumed: false, finishOnce: sync.Once{}}
 		if firstEOF {
-			wrapped.finish(AttemptResult{Success: true})
+			wrapped.finish(AttemptResult{Success: true, ErrorClass: 0, Err: nil, RetryAfter: 0, ServiceUnavailable: false})
 		}
 		return wrapped, nil
 	},
@@ -498,7 +500,7 @@ func (s *prefixStream) Recv() (*Chunk, error) {
 	}
 	chunk, err := s.inner.Recv()
 	if errors.Is(err, io.EOF) {
-		s.finish(AttemptResult{Success: true})
+		s.finish(AttemptResult{Success: true, ErrorClass: 0, Err: nil, RetryAfter: 0, ServiceUnavailable: false})
 	} else if err != nil {
 		class := ErrorClassTransient
 		if s.classifier != nil {
@@ -511,7 +513,7 @@ func (s *prefixStream) Recv() (*Chunk, error) {
 
 func (s *prefixStream) Close() error {
 	err := s.inner.Close()
-	s.finish(AttemptResult{ErrorClass: ErrorClassPermanent, Err: err})
+	s.finish(AttemptResult{ErrorClass: ErrorClassPermanent, Err: err, Success: false, RetryAfter: 0, ServiceUnavailable: false})
 	return err
 }
 
@@ -521,7 +523,7 @@ func (s *prefixStream) finish(result AttemptResult) {
 
 func acquireQuotaAttempt(ctx context.Context, cfg *RetryConfig, rateLimitStarted time.Time) (AttemptPermit, error) {
 	if cfg.AttemptLimiter == nil {
-		return nil, nil
+		return nil, nil //nolint:nilnil // without a limiter there is no permit to hold
 	}
 	if rateLimitStarted.IsZero() || cfg.RateLimitMaxElapsed <= 0 {
 		return cfg.AttemptLimiter.Acquire(ctx, cfg.AttemptMeta)
@@ -554,7 +556,7 @@ func retryAfter(classifier ErrorClassifier, err error) time.Duration {
 }
 
 func failedAttempt(classifier ErrorClassifier, class ErrorClass, err error) AttemptResult {
-	result := AttemptResult{ErrorClass: class, Err: err, RetryAfter: retryAfter(classifier, err)}
+	result := AttemptResult{ErrorClass: class, Err: err, RetryAfter: retryAfter(classifier, err), Success: false, ServiceUnavailable: false}
 	provider, ok := classifier.(ServiceUnavailableClassifier)
 	result.ServiceUnavailable = ok && provider.IsServiceUnavailable(err)
 	return result

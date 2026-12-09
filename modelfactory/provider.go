@@ -23,11 +23,14 @@ const (
 	ProviderOpenRouter Provider = "openrouter"
 )
 
-var providerValues = [...]Provider{
-	ProviderArk,
-	ProviderDeepSeek,
-	ProviderOpenRouter,
-	ProviderZhipuAI,
+// providerValues lists the supported providers in stable order, in a fresh slice.
+func providerValues() []Provider {
+	return []Provider{
+		ProviderArk,
+		ProviderDeepSeek,
+		ProviderOpenRouter,
+		ProviderZhipuAI,
+	}
 }
 
 var (
@@ -53,9 +56,7 @@ func (p Provider) Valid() bool {
 // ProviderValues returns all supported providers in stable order.
 // The returned slice is a copy and may be modified by the caller.
 func ProviderValues() []Provider {
-	values := make([]Provider, len(providerValues))
-	copy(values, providerValues[:])
-	return values
+	return providerValues()
 }
 
 // ParseProvider parses the exact, case-sensitive wire representation of a
@@ -69,7 +70,7 @@ func ParseProvider(value string) (Provider, error) {
 	return p, nil
 }
 
-// MarshalText implements encoding.TextMarshaler.
+// MarshalText implements [encoding.TextMarshaler].
 func (p Provider) MarshalText() ([]byte, error) {
 	if !p.Valid() {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidProvider, p)
@@ -77,7 +78,7 @@ func (p Provider) MarshalText() ([]byte, error) {
 	return []byte(p), nil
 }
 
-// UnmarshalText implements encoding.TextUnmarshaler.
+// UnmarshalText implements [encoding.TextUnmarshaler].
 func (p *Provider) UnmarshalText(text []byte) error {
 	if p == nil {
 		return fmt.Errorf("%w: nil receiver", ErrInvalidProvider)

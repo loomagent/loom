@@ -61,7 +61,7 @@ type ToolExecResult struct {
 // with args as any Go value.
 //
 // How it differs from ExecuteToolCalls:
-//   - args is a Go struct or map that jsonv2.Marshal handles here, so product code
+//   - args is a Go struct or map that [jsonv2.Marshal] handles here, so product code
 //     never assembles JSON by hand
 //   - loom assigns the call ID ("call_0", "call_1", ...), incrementing within the turn
 //   - one call at a time, no batches
@@ -125,6 +125,7 @@ func runOneTool(
 			Code:    "tool_not_found",
 			Message: notFound,
 			Detail:  notFound,
+			Public:  "",
 		}
 		// OTel: an unregistered tool still gets a span, marked Error, so a trace UI can
 		// show this class of failure
@@ -134,6 +135,7 @@ func runOneTool(
 			CallID:   call.ID,
 			ToolName: call.Name,
 			Err:      toolErr,
+			Output:   "",
 		})
 		return "", fmt.Errorf("loom: %s", toolErr.Message)
 	}
@@ -153,6 +155,7 @@ func runOneTool(
 		CallID:   call.ID,
 		ToolName: call.Name,
 		Output:   output,
+		Err:      nil,
 	}
 	if invokeErr != nil {
 		itemErr := failureItemError("tool_failed", invokeErr)
@@ -162,7 +165,7 @@ func runOneTool(
 		// verbatim — ToolArgumentError's text already says what to change, with
 		// expected and example arguments — so the product must not wrap a
 		// ToolArgumentError in a FailureError that would replace it.
-		if _, ok := errors.AsType[*ToolArgumentError](invokeErr); ok {
+		if _, asTypeOK := errors.AsType[*ToolArgumentError](invokeErr); asTypeOK {
 			itemErr.Code = "invalid_arguments"
 		}
 		result.Err = itemErr

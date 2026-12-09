@@ -20,7 +20,7 @@ type Registry struct {
 
 // NewRegistry builds an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{handlers: map[string]loom.Handler{}}
+	return &Registry{handlers: map[string]loom.Handler{}, mu: sync.RWMutex{}}
 }
 
 // Register adds one handler. A duplicate key or a nil handler panics, which surfaces a

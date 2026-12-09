@@ -1,31 +1,33 @@
-package loom
+package loom_test
 
 import (
 	"context"
 	"errors"
 	"io"
 	"testing"
+
+	"github.com/loomagent/loom"
 )
 
 type fakeCallModel struct {
 	name         string
-	responses    []*ChatResponse
+	responses    []*loom.ChatResponse
 	errs         []error
-	requests     []ChatRequest
-	capabilities ModelCapabilities
+	requests     []loom.ChatRequest
+	capabilities loom.ModelCapabilities
 }
 
 func (m *fakeCallModel) Name() string {
 	return m.name
 }
 
-func (m *fakeCallModel) Capabilities() ModelCapabilities {
+func (m *fakeCallModel) Capabilities() loom.ModelCapabilities {
 	return m.capabilities
 }
 
-func (m *fakeCallModel) Chat(_ context.Context, req ChatRequest) (*ChatResponse, error) {
+func (m *fakeCallModel) Chat(_ context.Context, req loom.ChatRequest) (*loom.ChatResponse, error) {
 	m.requests = append(m.requests, req)
-	var resp *ChatResponse
+	var resp *loom.ChatResponse
 	var err error
 	if len(m.responses) > 0 {
 		resp = m.responses[0]
@@ -38,22 +40,24 @@ func (m *fakeCallModel) Chat(_ context.Context, req ChatRequest) (*ChatResponse,
 	return resp, err
 }
 
-func (m *fakeCallModel) Stream(context.Context, ChatRequest) (Stream, error) {
+func (m *fakeCallModel) Stream(context.Context, loom.ChatRequest) (loom.Stream, error) {
 	return nil, io.EOF
 }
 
 func TestCallModel_FailoverOnError(t *testing.T) {
-	primaryErr := errors.New("primary failed")
-	primary := &fakeCallModel{name: "primary/model", errs: []error{primaryErr}}
-	fallback := &fakeCallModel{name: "fallback/model", responses: []*ChatResponse{{Content: "ok", Model: "fallback-model"}}}
+	t.Parallel()
 
-	resp, err := CallModel(
-		context.Background(),
+	primaryErr := errors.New("primary failed")
+	primary := &fakeCallModel{name: "primary/model", errs: []error{primaryErr}, responses: nil, requests: nil, capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+	fallback := &fakeCallModel{name: "fallback/model", responses: []*loom.ChatResponse{{Content: "ok", Model: "fallback-model", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}}}, errs: nil, requests: nil, capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+
+	resp, err := loom.CallModel(
+		t.Context(),
 		"test.failover",
 		primary,
-		ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("hello")}}}},
-		WithModelFailover(FailoverConfig{
-			GetFailoverModel: func(_ context.Context, attempt FailoverAttempt) (ChatModel, error) {
+		loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hello")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil},
+		loom.WithModelFailover(loom.FailoverConfig{
+			GetFailoverModel: func(_ context.Context, attempt loom.FailoverAttempt) (loom.ChatModel, error) {
 				if attempt.Attempt != 1 {
 					t.Fatalf("attempt = %d, want 1", attempt.Attempt)
 				}
@@ -65,6 +69,7 @@ func TestCallModel_FailoverOnError(t *testing.T) {
 				}
 				return fallback, nil
 			},
+			ShouldFailover: nil,
 		}),
 	)
 	if err != nil {
@@ -79,20 +84,25 @@ func TestCallModel_FailoverOnError(t *testing.T) {
 }
 
 func TestCallModel_FailoverOnFinishReason(t *testing.T) {
-	primary := &fakeCallModel{
-		name:      "primary/model",
-		responses: []*ChatResponse{{Content: "blocked", FinishReason: FinishReasonContentFilter}},
-	}
-	fallback := &fakeCallModel{name: "fallback/model", responses: []*ChatResponse{{Content: "ok", FinishReason: FinishReasonStop}}}
+	t.Parallel()
 
-	resp, err := CallModel(
-		context.Background(),
+	primary := &fakeCallModel{
+		name:         "primary/model",
+		responses:    []*loom.ChatResponse{{Content: "blocked", FinishReason: loom.FinishReasonContentFilter, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}},
+		errs:         nil,
+		requests:     nil,
+		capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false},
+	}
+	fallback := &fakeCallModel{name: "fallback/model", responses: []*loom.ChatResponse{{Content: "ok", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}}, errs: nil, requests: nil, capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+
+	resp, err := loom.CallModel(
+		t.Context(),
 		"test.failover",
 		primary,
-		ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("hello")}}}},
-		WithModelFailover(FailoverConfig{
-			ShouldFailover: ShouldFailoverOnErrorOrFinishReason(FinishReasonContentFilter),
-			GetFailoverModel: func(context.Context, FailoverAttempt) (ChatModel, error) {
+		loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hello")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil},
+		loom.WithModelFailover(loom.FailoverConfig{
+			ShouldFailover: loom.ShouldFailoverOnErrorOrFinishReason(loom.FinishReasonContentFilter),
+			GetFailoverModel: func(context.Context, loom.FailoverAttempt) (loom.ChatModel, error) {
 				return fallback, nil
 			},
 		}),
@@ -106,11 +116,16 @@ func TestCallModel_FailoverOnFinishReason(t *testing.T) {
 }
 
 func TestCallModel_NoFailoverReturnsOriginalResponse(t *testing.T) {
+	t.Parallel()
+
 	model := &fakeCallModel{
-		name:      "primary/model",
-		responses: []*ChatResponse{{Content: "blocked", FinishReason: FinishReasonContentFilter}},
+		name:         "primary/model",
+		responses:    []*loom.ChatResponse{{Content: "blocked", FinishReason: loom.FinishReasonContentFilter, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}},
+		errs:         nil,
+		requests:     nil,
+		capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false},
 	}
-	resp, err := CallModel(context.Background(), "test", model, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("test task")}}}})
+	resp, err := loom.CallModel(t.Context(), "test", model, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil})
 	if err != nil {
 		t.Fatalf("CallModel() error = %v", err)
 	}
@@ -120,32 +135,43 @@ func TestCallModel_NoFailoverReturnsOriginalResponse(t *testing.T) {
 }
 
 func TestCallModel_UsageAccumulatesAtBoundTurnAndStep(t *testing.T) {
-	sink := NewMemorySink()
-	rootModel := &fakeCallModel{name: "provider/root", responses: []*ChatResponse{{
-		Content: "root", Model: "actual/root", Usage: Usage{PromptTokens: 11, CompletionTokens: 3, CachedTokens: 4, TotalTokens: 14},
-	}}}
-	stepModel := &fakeCallModel{name: "provider/step", responses: []*ChatResponse{{
-		Content: "step", Usage: Usage{PromptTokens: 17, CompletionTokens: 5, ReasoningTokens: 2, TotalTokens: 22},
-	}}}
-	turn, err := Run(context.Background(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-		if _, err := CallModel(ctx, "sync.root", rootModel, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("test task")}}}}); err != nil {
+	t.Parallel()
+
+	sink := loom.NewMemorySink()
+	rootModel := &fakeCallModel{name: "provider/root", responses: []*loom.ChatResponse{{
+		Content: "root", Model: "actual/root", Usage: loom.Usage{PromptTokens: 11, CompletionTokens: 3, CachedTokens: 4, TotalTokens: 14, ReasoningTokens: 0, ReasoningTokensKnown: false},
+		ReasoningContent: "",
+		ReasoningDetails: nil,
+		ToolCalls:        nil,
+		FinishReason:     "",
+	}}, errs: nil, requests: nil, capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+	stepModel := &fakeCallModel{name: "provider/step", responses: []*loom.ChatResponse{{
+		Content: "step", Usage: loom.Usage{PromptTokens: 17, CompletionTokens: 5, ReasoningTokens: 2, TotalTokens: 22, CachedTokens: 0, ReasoningTokensKnown: false},
+		ReasoningContent: "",
+		ReasoningDetails: nil,
+		ToolCalls:        nil,
+		FinishReason:     "",
+		Model:            "",
+	}}, errs: nil, requests: nil, capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+	turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		if _, err := loom.CallModel(ctx, "sync.root", rootModel, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil}); err != nil {
 			return err
 		}
-		if err := w.Step(ctx, "structured", func(stepCtx context.Context, _ Step) error {
-			_, err := CallModel(stepCtx, "sync.step", stepModel, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("test task")}}}})
+		if err := w.Step(ctx, "structured", func(stepCtx context.Context, _ loom.Step) error {
+			_, err := loom.CallModel(stepCtx, "sync.step", stepModel, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil})
 			return err
 		}); err != nil {
 			return err
 		}
 		return w.FinalAnswer(ctx, "done")
-	}, RunOptions{ConversationID: "conv_sync_usage", Sinks: []Sink{sink}, Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_sync_usage", Sinks: []loom.Sink{sink}, Input: loom.TextUserMessage("x"), History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if got := turn.Usage; got.PromptTokens != 28 || got.CompletionTokens != 8 || got.CachedTokens != 4 || got.ReasoningTokens != 2 || got.TotalTokens != 36 {
 		t.Fatalf("turn usage=%+v", got)
 	}
-	if len(turn.Items) < 1 || turn.Items[0].Kind != ItemKindStep || turn.Items[0].Usage.PromptTokens != 17 || turn.Items[0].Usage.CompletionTokens != 5 {
+	if len(turn.Items) < 1 || turn.Items[0].Kind != loom.ItemKindStep || turn.Items[0].Usage.PromptTokens != 17 || turn.Items[0].Usage.CompletionTokens != 5 {
 		t.Fatalf("step usage not attributed: %+v", turn.Items)
 	}
 	calls := sink.LLMCalls()
@@ -158,23 +184,33 @@ func TestCallModel_UsageAccumulatesAtBoundTurnAndStep(t *testing.T) {
 }
 
 func TestCallModel_FailoverCountsEveryPaidResponse(t *testing.T) {
-	sink := NewMemorySink()
-	primary := &fakeCallModel{name: "primary", responses: []*ChatResponse{{
-		Content: "blocked", FinishReason: FinishReasonContentFilter, Usage: Usage{PromptTokens: 7, CompletionTokens: 1, TotalTokens: 8},
-	}}}
-	fallback := &fakeCallModel{name: "fallback", responses: []*ChatResponse{{
-		Content: "ok", FinishReason: FinishReasonStop, Usage: Usage{PromptTokens: 9, CompletionTokens: 2, TotalTokens: 11},
-	}}}
-	turn, err := Run(context.Background(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-		_, err := CallModel(ctx, "sync.failover", primary, ChatRequest{Messages: []Message{{Role: RoleUser, Parts: []ContentPart{TextPart("test task")}}}}, WithModelFailover(FailoverConfig{
-			ShouldFailover:   ShouldFailoverOnErrorOrFinishReason(FinishReasonContentFilter),
-			GetFailoverModel: func(context.Context, FailoverAttempt) (ChatModel, error) { return fallback, nil },
+	t.Parallel()
+
+	sink := loom.NewMemorySink()
+	primary := &fakeCallModel{name: "primary", responses: []*loom.ChatResponse{{
+		Content: "blocked", FinishReason: loom.FinishReasonContentFilter, Usage: loom.Usage{PromptTokens: 7, CompletionTokens: 1, TotalTokens: 8, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false},
+		ReasoningContent: "",
+		ReasoningDetails: nil,
+		ToolCalls:        nil,
+		Model:            "",
+	}}, errs: nil, requests: nil, capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+	fallback := &fakeCallModel{name: "fallback", responses: []*loom.ChatResponse{{
+		Content: "ok", FinishReason: loom.FinishReasonStop, Usage: loom.Usage{PromptTokens: 9, CompletionTokens: 2, TotalTokens: 11, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false},
+		ReasoningContent: "",
+		ReasoningDetails: nil,
+		ToolCalls:        nil,
+		Model:            "",
+	}}, errs: nil, requests: nil, capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+	turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		_, err := loom.CallModel(ctx, "sync.failover", primary, loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, ResponseFormat: "", StructuredOutput: nil}, loom.WithModelFailover(loom.FailoverConfig{
+			ShouldFailover:   loom.ShouldFailoverOnErrorOrFinishReason(loom.FinishReasonContentFilter),
+			GetFailoverModel: func(context.Context, loom.FailoverAttempt) (loom.ChatModel, error) { return fallback, nil },
 		}))
 		if err != nil {
 			return err
 		}
 		return w.FinalAnswer(ctx, "done")
-	}, RunOptions{ConversationID: "conv_sync_failover", Sinks: []Sink{sink}, Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_sync_failover", Sinks: []loom.Sink{sink}, Input: loom.TextUserMessage("x"), History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 	if err != nil {
 		t.Fatal(err)
 	}

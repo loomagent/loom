@@ -1,17 +1,19 @@
-package zhipuai
+package zhipuai_test
 
 import (
-	"context"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"reflect"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/providers/zhipuai"
 )
 
 func schemaRequest(t *testing.T) loom.ChatRequest {
@@ -26,83 +28,25 @@ func schemaRequest(t *testing.T) loom.ChatRequest {
 }
 
 func TestJSONSchemaTransport(t *testing.T) {
+	t.Parallel()
+
 	for _, stream := range []bool{false, true} {
 		for _, declared := range []loom.StructuredOutputMode{"", loom.StructuredOutputJSONSchema} {
 			t.Run(fmt.Sprintf("stream=%t/declared=%s", stream, declared), func(t *testing.T) {
+				t.Parallel()
+
 				req := schemaRequest(t)
 				// Streaming tool setup reassigns provider extras; it must preserve
 				// the schema and explicit reasoning controls as well.
-				req.Tools = []*loom.ToolInfo{{Name: "lookup"}}
-				wantBytes, err := json.Marshal(req.StructuredOutput.Schema)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var wantSchema any
-				if err := json.Unmarshal(wantBytes, &wantSchema); err != nil {
-					t.Fatal(err)
-				}
+				req.Tools = []*loom.ToolInfo{{Name: "lookup", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}
+				wantSchema := schemaAsJSONValue(t, req.StructuredOutput.Schema)
 				var calls atomic.Int32
-				m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
-					calls.Add(1)
-					body := readRequest(t, r)
-					want := map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "nested_answer", "description": "A constrained answer", "strict": true, "schema": wantSchema}}
-					if !reflect.DeepEqual(body["response_format"], want) {
-						t.Errorf("response_format=%#v want=%#v", body["response_format"], want)
-					}
-					if body["reasoning_effort"] != "low" || !reflect.DeepEqual(body["thinking"], map[string]any{"type": "enabled"}) {
-						t.Errorf("reasoning lost: %v", body)
-					}
-					if stream {
-						if body["stream"] != true || body["tool_stream"] != true {
-							t.Errorf("stream flags: %v", body)
-						}
-						w.Header().Set("Content-Type", "text/event-stream")
-						fmt.Fprint(w, "data: {\"model\":\"glm-response-version\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"answer\\\":7,\"}}]}\n\n")
-						fmt.Fprint(w, "data: {\"model\":\"glm-response-version\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\\\"tags\\\":[\\\"a\\\"]}\"},\"finish_reason\":\"stop\"}]}\n\n")
-						fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"total_tokens\":12}}\n\ndata: [DONE]\n\n")
-					} else {
-						w.Header().Set("Content-Type", "application/json")
-						fmt.Fprint(w, `{"model":"glm-response-version","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"answer\":7,\"tags\":[\"a\"]}"}}]}`)
-					}
-				})
-				m.capabilities.StructuredOutput = declared
+				m := testModelWithCapabilities(t, &loom.ModelCapabilities{StructuredOutput: declared, Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, schemaTransportHandler(t, &calls, wantSchema, stream))
 				var content string
 				if stream {
-					s, err := m.Stream(t.Context(), req)
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer s.Close()
-					var finish loom.FinishReason
-					var tokens uint64
-					for {
-						chunk, err := s.Recv()
-						if errors.Is(err, io.EOF) {
-							break
-						}
-						if err != nil {
-							t.Fatal(err)
-						}
-						content += chunk.ContentDelta
-						if chunk.FinishReason != "" {
-							finish = chunk.FinishReason
-						}
-						if chunk.Usage != nil {
-							tokens = chunk.Usage.TotalTokens
-						}
-					}
-					if finish != loom.FinishReasonStop || tokens != 12 {
-						t.Fatalf("finish=%s tokens=%d", finish, tokens)
-					}
+					content = streamSchemaContent(t, m, req)
 				} else {
-					response, err := m.Chat(t.Context(), req)
-					if err != nil {
-						t.Fatal(err)
-					}
-					content = response.Content
-					if response.Model != "glm-response-version" || response.FinishReason != loom.FinishReasonStop {
-						t.Fatalf("response=%+v", response)
-					}
+					content = chatSchemaContent(t, m, req)
 				}
 				if content != `{"answer":7,"tags":["a"]}` || calls.Load() != 1 {
 					t.Fatalf("content=%s calls=%d", content, calls.Load())
@@ -112,24 +56,119 @@ func TestJSONSchemaTransport(t *testing.T) {
 	}
 }
 
+// schemaAsJSONValue round-trips schema through JSON into the generic value a
+// decoded request body holds.
+func schemaAsJSONValue(t *testing.T, schema *loom.Schema) any {
+	t.Helper()
+	wantBytes, err := json.Marshal(schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wantSchema any
+	if unmarshalErr := json.Unmarshal(wantBytes, &wantSchema); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
+	}
+	return wantSchema
+}
+
+// schemaTransportHandler checks the forwarded schema and reasoning controls,
+// then answers with the same JSON content as a stream or a single response.
+func schemaTransportHandler(t *testing.T, calls *atomic.Int32, wantSchema any, stream bool) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body := readRequest(t, r)
+		want := map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "nested_answer", "description": "A constrained answer", "strict": true, "schema": wantSchema}}
+		if !reflect.DeepEqual(body["response_format"], want) {
+			t.Errorf("response_format=%#v want=%#v", body["response_format"], want)
+		}
+		if body["reasoning_effort"] != "low" || !reflect.DeepEqual(body["thinking"], map[string]any{"type": "enabled"}) {
+			t.Errorf("reasoning lost: %v", body)
+		}
+		if !stream {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"model":"glm-response-version","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"answer\":7,\"tags\":[\"a\"]}"}}]}`)
+			return
+		}
+		if body["stream"] != true || body["tool_stream"] != true {
+			t.Errorf("stream flags: %v", body)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"model\":\"glm-response-version\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"answer\\\":7,\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"model\":\"glm-response-version\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\\\"tags\\\":[\\\"a\\\"]}\"},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"total_tokens\":12}}\n\ndata: [DONE]\n\n")
+	}
+}
+
+// streamSchemaContent streams req to EOF, checks the stop finish and usage,
+// and returns the concatenated content.
+func streamSchemaContent(t *testing.T, m *zhipuai.Model, req loom.ChatRequest) string {
+	t.Helper()
+	s, streamErr := m.Stream(t.Context(), req)
+	if streamErr != nil {
+		t.Fatal(streamErr)
+	}
+	defer s.Close()
+	var content strings.Builder
+	var finish loom.FinishReason
+	var tokens uint64
+	for {
+		chunk, recvErr := s.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			break
+		}
+		if recvErr != nil {
+			t.Fatal(recvErr)
+		}
+		content.WriteString(chunk.ContentDelta)
+		if chunk.FinishReason != "" {
+			finish = chunk.FinishReason
+		}
+		if chunk.Usage != nil {
+			tokens = chunk.Usage.TotalTokens
+		}
+	}
+	if finish != loom.FinishReasonStop || tokens != 12 {
+		t.Fatalf("finish=%s tokens=%d", finish, tokens)
+	}
+	return content.String()
+}
+
+// chatSchemaContent sends req as a single chat call, checks the response
+// metadata, and returns its content.
+func chatSchemaContent(t *testing.T, m *zhipuai.Model, req loom.ChatRequest) string {
+	t.Helper()
+	response, chatErr := m.Chat(t.Context(), req)
+	if chatErr != nil {
+		t.Fatal(chatErr)
+	}
+	if response.Model != "glm-response-version" || response.FinishReason != loom.FinishReasonStop {
+		t.Fatalf("response=%+v", response)
+	}
+	return response.Content
+}
+
 func TestJSONSchemaLocalValidationAndBusinessGates(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name   string
 		caps   loom.ModelCapabilities
 		mutate func(*loom.ChatRequest)
 	}{
-		{name: "object declaration", caps: loom.ModelCapabilities{StructuredOutput: loom.StructuredOutputJSONObject}},
-		{name: "none declaration", caps: loom.ModelCapabilities{StructuredOutput: loom.StructuredOutputNone}},
-		{name: "missing schema", mutate: func(r *loom.ChatRequest) { r.StructuredOutput.Schema = nil }},
-		{name: "unknown mode", mutate: func(r *loom.ChatRequest) { r.StructuredOutput.Mode = "invalid" }},
-		{name: "capability-only mode", mutate: func(r *loom.ChatRequest) { r.StructuredOutput.Mode = loom.StructuredOutputNone }},
-		{name: "unknown reasoning", mutate: func(r *loom.ChatRequest) { r.Reasoning.Mode = "invalid" }},
-		{name: "missing business effort", caps: loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"low"}}, mutate: func(r *loom.ChatRequest) { r.Reasoning.Effort = "" }},
+		{name: "object declaration", caps: loom.ModelCapabilities{StructuredOutput: loom.StructuredOutputJSONObject, Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, mutate: nil},
+		{name: "none declaration", caps: loom.ModelCapabilities{StructuredOutput: loom.StructuredOutputNone, Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, mutate: nil},
+		{name: "missing schema", mutate: func(r *loom.ChatRequest) { r.StructuredOutput.Schema = nil }, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}},
+		{name: "unknown mode", mutate: func(r *loom.ChatRequest) { r.StructuredOutput.Mode = "invalid" }, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}},
+		{name: "capability-only mode", mutate: func(r *loom.ChatRequest) { r.StructuredOutput.Mode = loom.StructuredOutputNone }, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}},
+		{name: "unknown reasoning", mutate: func(r *loom.ChatRequest) { r.Reasoning.Mode = "invalid" }, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}},
+		{name: "missing business effort", caps: loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"low"}, StructuredOutput: "", ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, mutate: func(r *loom.ChatRequest) { r.Reasoning.Effort = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			var calls atomic.Int32
-			m := testModel(t, func(http.ResponseWriter, *http.Request) { calls.Add(1) })
-			m.capabilities = tc.caps
+			m := testModelWithCapabilities(t, &tc.caps, func(http.ResponseWriter, *http.Request) { calls.Add(1) })
 			req := schemaRequest(t)
 			if tc.mutate != nil {
 				tc.mutate(&req)
@@ -137,9 +176,9 @@ func TestJSONSchemaLocalValidationAndBusinessGates(t *testing.T) {
 			for _, stream := range []bool{false, true} {
 				var err error
 				if stream {
-					_, err = m.Stream(context.Background(), req)
+					_, err = m.Stream(t.Context(), req)
 				} else {
-					_, err = m.Chat(context.Background(), req)
+					_, err = m.Chat(t.Context(), req)
 				}
 				if _, ok := errors.AsType[*loom.RequestValidationError](err); !ok {
 					t.Fatalf("stream=%t expected typed local validation error, got %v", stream, err)
@@ -153,8 +192,12 @@ func TestJSONSchemaLocalValidationAndBusinessGates(t *testing.T) {
 }
 
 func TestJSONSchemaUpstreamRejectionIsNotLocal(t *testing.T) {
+	t.Parallel()
+
 	for _, stream := range []bool{false, true} {
-		t.Run(fmt.Sprint(stream), func(t *testing.T) {
+		t.Run(strconv.FormatBool(stream), func(t *testing.T) {
+			t.Parallel()
+
 			var calls atomic.Int32
 			m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -169,15 +212,17 @@ func TestJSONSchemaUpstreamRejectionIsNotLocal(t *testing.T) {
 			} else {
 				_, err = m.Chat(t.Context(), schemaRequest(t))
 			}
-			var api *APIError
+			var api *zhipuai.APIError
 			var local *loom.RequestValidationError
-			if !errors.As(err, &api) || errors.As(err, &local) || api.StatusCode != 400 || api.Code != "1210" || calls.Load() != 1 {
+			if !errors.As(err, &api) || errors.As(err, &local) || api.StatusCode != http.StatusBadRequest || api.Code != "1210" || calls.Load() != 1 {
 				t.Fatalf("calls=%d error=%v", calls.Load(), err)
 			}
 		})
 	}
 }
 func TestJSONSchemaCapabilityRejectionClassification(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name          string
 		status        int
@@ -204,7 +249,9 @@ func TestJSONSchemaCapabilityRejectionClassification(t *testing.T) {
 		{"availability", 503, "1200", "response_format service unavailable", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := &APIError{StatusCode: tc.status, Code: tc.code, Message: tc.message}
+			t.Parallel()
+
+			err := &zhipuai.APIError{StatusCode: tc.status, Code: tc.code, Message: tc.message, RequestID: "", Header: nil, Cause: nil}
 			if got := err.RejectsCapability("response_format"); got != tc.rejected {
 				t.Fatalf("RejectsCapability=%t want=%t error=%v", got, tc.rejected, err)
 			}

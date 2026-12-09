@@ -9,4 +9,6 @@
 // The ChatModel interface offers both synchronous and streaming call modes and
 // unifies what the reasoning_content field means. Concrete providers live in the
 // providers/ subpackages.
+//
+//nolint:godoclint // other files carry file comments that go doc also shows; kept so the docs stay unchanged
 package loom

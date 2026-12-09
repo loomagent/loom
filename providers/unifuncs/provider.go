@@ -137,7 +137,7 @@ func New(apiKey string, options ...Option) *Client {
 		apiKey: apiKey, http: loom.TracingHTTPClient(nil), endpoint: defaultEndpoint,
 		timeout: defaultTimeout, maxRetries: defaultMaxRetries,
 		retryDelay: defaultRetryDelay, maxRetryDelay: defaultMaxDelay,
-		limiter: &limiter{interval: defaultInterval},
+		limiter: &limiter{interval: defaultInterval, mu: sync.Mutex{}, next: time.Time{}},
 	}
 	for _, option := range options {
 		if option != nil {
@@ -159,6 +159,9 @@ func (c *Client) Read(ctx context.Context, request web.ReadRequest) (web.Documen
 			web.MetadataProvider: "unifuncs", "attempts": strconv.Itoa(stats.Attempts),
 			"duration_ms": strconv.FormatInt(stats.Duration.Milliseconds(), 10),
 		},
+		FinalURL:    "",
+		Title:       "",
+		PublishedAt: nil,
 	}
 	if published, ok := sourcedate.ExtractPublishedDateFromMarkdown(markdown, time.Now()); ok {
 		document.PublishedAt = &published.At
@@ -172,7 +175,7 @@ func (c *Client) Read(ctx context.Context, request web.ReadRequest) (web.Documen
 // ReadWithStats reads a document and returns retry statistics.
 func (c *Client) ReadWithStats(ctx context.Context, request web.ReadRequest) (string, ReadStats, error) {
 	start := time.Now()
-	stats := ReadStats{Timeout: c.timeout, MaxRetries: c.maxRetries}
+	stats := ReadStats{Timeout: c.timeout, MaxRetries: c.maxRetries, Attempts: 0, Duration: 0}
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {
 		stats.Attempts++
 		content, err := c.limiter.do(ctx, func(callCtx context.Context) (string, error) {

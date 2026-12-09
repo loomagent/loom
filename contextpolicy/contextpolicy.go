@@ -79,7 +79,7 @@ func History(ctx context.Context, input Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Messages: messages}, nil
+	return Result{Messages: messages, Decisions: nil}, nil
 }
 
 // ReactStepPolicy adapts a Policy to react.StepPolicy. History, User, and

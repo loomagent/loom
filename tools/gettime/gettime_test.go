@@ -1,17 +1,19 @@
-package gettime
+package gettime_test
 
 import (
-	"context"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/tools/gettime"
 )
 
 func TestAt(t *testing.T) {
-	got := At(time.Date(2026, 7, 13, 1, 2, 3, 0, time.UTC))
+	t.Parallel()
+
+	got := gettime.At(time.Date(2026, 7, 13, 1, 2, 3, 0, time.UTC))
 	if got.UTCTime != "2026-07-13T01:02:03Z" {
 		t.Fatalf("UTCTime = %q", got.UTCTime)
 	}
@@ -24,31 +26,33 @@ func TestAt(t *testing.T) {
 }
 
 func TestToolUsesEmptyArgumentContract(t *testing.T) {
-	tool := New()
-	info, err := tool.Info(context.Background())
+	t.Parallel()
+
+	tool := gettime.New()
+	info, err := tool.Info(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Parameters == nil || info.Parameters.Type != "object" || len(info.Parameters.Properties) != 0 {
 		t.Fatalf("argument schema = %#v", info.Parameters)
 	}
-	out, err := tool.Invoke(context.Background(), `{}`)
+	out, err := tool.Invoke(t.Context(), `{}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got Response
-	if err := jsonv2.Unmarshal([]byte(out), &got); err != nil {
-		t.Fatal(err)
+	var got gettime.Response
+	if unmarshalErr := jsonv2.Unmarshal([]byte(out), &got); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
 	}
 	if got.Timezone != "Asia/Shanghai" {
 		t.Fatalf("Timezone = %q", got.Timezone)
 	}
-	_, err = tool.Invoke(context.Background(), `{"timezone":"UTC"}`)
+	_, err = tool.Invoke(t.Context(), `{"timezone":"UTC"}`)
 	if err == nil {
 		t.Fatal("unexpected timezone argument should be rejected")
 	}
 	var argumentError *loom.ToolArgumentError
-	if !errors.As(err, &argumentError) || argumentError.Tool != ToolName || argumentError.ExampleArguments != `{}` {
+	if !errors.As(err, &argumentError) || argumentError.Tool != gettime.ToolName || argumentError.ExampleArguments != `{}` {
 		t.Fatalf("argument error = %#v, err = %v", argumentError, err)
 	}
 }

@@ -1,23 +1,25 @@
-package loom
+package loom_test
 
 import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/loomagent/loom"
 )
 
-func newEchoTool() Tool {
-	value := String("value").Required().Desc("Value to echo back.")
-	return NewArgsTool(MustArgsContract("echo", value), "echo back",
-		func(_ context.Context, args Args) (string, error) {
+func newEchoTool() loom.Tool {
+	value := loom.String("value").Required().Desc("Value to echo back.")
+	return loom.NewArgsTool(loom.MustArgsContract("echo", value), "echo back",
+		func(_ context.Context, args loom.Args) (string, error) {
 			return `{"got":"` + value.Get(args) + `"}`, nil
 		},
 	)
 }
 
-func newFailingTool() Tool {
-	return NewArgsTool(MustArgsContract("bad"), "always fail",
-		func(context.Context, Args) (string, error) {
+func newFailingTool() loom.Tool {
+	return loom.NewArgsTool(loom.MustArgsContract("bad"), "always fail",
+		func(context.Context, loom.Args) (string, error) {
 			return "", errors.New("boom")
 		},
 	)
@@ -26,16 +28,18 @@ func newFailingTool() Tool {
 // ===== ExecuteToolCalls, the ReAct case =====
 
 func TestExecuteToolCalls_Success(t *testing.T) {
-	reg := NewToolRegistry()
+	t.Parallel()
+
+	reg := loom.NewToolRegistry()
 	_ = reg.Register(newEchoTool())
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		// the model returned two tool calls
-		calls := []ToolCall{
+		calls := []loom.ToolCall{
 			{ID: "llm_c1", Name: "echo", Arguments: `{"value":"a"}`},
 			{ID: "llm_c2", Name: "echo", Arguments: `{"value":"b"}`},
 		}
-		results, err := ExecuteToolCalls(ctx, w, reg, calls)
+		results, err := loom.ExecuteToolCalls(ctx, w, reg, calls)
 		if err != nil {
 			return err
 		}
@@ -46,12 +50,12 @@ func TestExecuteToolCalls_Success(t *testing.T) {
 			t.Errorf("outputs: %+v", results)
 		}
 		return w.FinalAnswer(ctx, "ok")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
 	}
-	if turn.Status != TurnStatusCompleted {
+	if turn.Status != loom.TurnStatusCompleted {
 		t.Fatalf("status: %v", turn.Status)
 	}
 	// expected: tool_call(c1), tool_result(c1), tool_call(c2), tool_result(c2), final_answer
@@ -67,23 +71,25 @@ func TestExecuteToolCalls_Success(t *testing.T) {
 }
 
 func TestExecuteToolCalls_ToolFails(t *testing.T) {
-	reg := NewToolRegistry()
+	t.Parallel()
+
+	reg := loom.NewToolRegistry()
 	_ = reg.Register(newFailingTool())
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
-		calls := []ToolCall{{ID: "c1", Name: "bad", Arguments: "{}"}}
-		results, _ := ExecuteToolCalls(ctx, w, reg, calls)
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		calls := []loom.ToolCall{{ID: "c1", Name: "bad", Arguments: "{}"}}
+		results, _ := loom.ExecuteToolCalls(ctx, w, reg, calls)
 		if results[0].Err == nil {
 			t.Error("expected err")
 		}
 		return w.FinalAnswer(ctx, "ok")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
 	}
 	tr := turn.Items[1]
-	if tr.Status != ItemStatusFailed || tr.Error == nil || tr.Error.Code != "tool_failed" {
+	if tr.Status != loom.ItemStatusFailed || tr.Error == nil || tr.Error.Code != "tool_failed" {
 		t.Errorf("tool_result: %+v", tr)
 	}
 }
@@ -91,16 +97,18 @@ func TestExecuteToolCalls_ToolFails(t *testing.T) {
 // ===== RunToolByName, the code-orchestration case =====
 
 func TestRunToolByName_Success(t *testing.T) {
-	reg := NewToolRegistry()
-	query := String("query").Required().Desc("Query text.")
-	_ = reg.Register(NewArgsTool(MustArgsContract("query", query), "q",
-		func(_ context.Context, args Args) (string, error) {
+	t.Parallel()
+
+	reg := loom.NewToolRegistry()
+	query := loom.String("query").Required().Desc("Query text.")
+	_ = reg.Register(loom.NewArgsTool(loom.MustArgsContract("query", query), "q",
+		func(_ context.Context, args loom.Args) (string, error) {
 			return `{"query":"` + query.Get(args) + `"}`, nil
 		},
 	))
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
-		output, err := RunToolByName(ctx, w, "query 1", reg, "query", map[string]any{"query": "ai"})
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		output, err := loom.RunToolByName(ctx, w, "query 1", reg, "query", map[string]any{"query": "ai"})
 		if err != nil {
 			return err
 		}
@@ -108,12 +116,12 @@ func TestRunToolByName_Success(t *testing.T) {
 			t.Errorf("output: %s", output)
 		}
 		// call again to check that the call ID increments
-		output2, _ := RunToolByName(ctx, w, "query 2", reg, "query", map[string]any{"query": "ml"})
+		output2, _ := loom.RunToolByName(ctx, w, "query 2", reg, "query", map[string]any{"query": "ml"})
 		if output2 != `{"query":"ml"}` {
 			t.Errorf("output2: %s", output2)
 		}
 		return w.FinalAnswer(ctx, "ok")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
@@ -128,15 +136,17 @@ func TestRunToolByName_Success(t *testing.T) {
 }
 
 func TestRunToolByName_NotFound(t *testing.T) {
-	reg := NewToolRegistry()
+	t.Parallel()
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
-		_, err := RunToolByName(ctx, w, "x", reg, "missing", map[string]string{})
+	reg := loom.NewToolRegistry()
+
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		_, err := loom.RunToolByName(ctx, w, "x", reg, "missing", map[string]string{})
 		if err == nil {
 			t.Error("expected err")
 		}
 		return w.FinalAnswer(ctx, "ok")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
@@ -151,21 +161,21 @@ func TestRunToolByName_NotFound(t *testing.T) {
 // how the rest of the framework reports a missing dependency.
 func TestToolHelpersRejectMissingDependencies(t *testing.T) {
 	t.Parallel()
-	if _, err := ExecuteToolCalls(t.Context(), nil, NewToolRegistry(), nil); err == nil {
+	if _, err := loom.ExecuteToolCalls(t.Context(), nil, loom.NewToolRegistry(), nil); err == nil {
 		t.Error("ExecuteToolCalls accepted a nil writer")
 	}
-	if _, err := RunToolByName(t.Context(), nil, "label", NewToolRegistry(), "missing", nil); err == nil {
+	if _, err := loom.RunToolByName(t.Context(), nil, "label", loom.NewToolRegistry(), "missing", nil); err == nil {
 		t.Error("RunToolByName accepted a nil writer")
 	}
-	if _, err := Run(t.Context(), func(ctx context.Context, w TurnWriter, _ []Turn, _ UserMessage) error {
-		if _, err := ExecuteToolCalls(ctx, w, nil, nil); err == nil {
+	if _, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		if _, err := loom.ExecuteToolCalls(ctx, w, nil, nil); err == nil {
 			t.Error("ExecuteToolCalls accepted a nil registry")
 		}
-		if _, err := RunToolByName(ctx, w, "label", nil, "missing", nil); err == nil {
+		if _, err := loom.RunToolByName(ctx, w, "label", nil, "missing", nil); err == nil {
 			t.Error("RunToolByName accepted a nil registry")
 		}
 		return nil
-	}, RunOptions{ConversationID: "tool-helper-dependencies"}); err != nil {
+	}, loom.RunOptions{ConversationID: "tool-helper-dependencies", Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 }

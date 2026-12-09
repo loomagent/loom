@@ -8,10 +8,11 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/loomagent/loom"
 	"github.com/volcengine/volcengine-go-sdk/service/arkruntime"
 	arkmodel "github.com/volcengine/volcengine-go-sdk/service/arkruntime/model"
 	arkutils "github.com/volcengine/volcengine-go-sdk/service/arkruntime/utils"
+
+	"github.com/loomagent/loom"
 )
 
 // The SDK uses value integers and loses the difference between absent, null
@@ -36,7 +37,7 @@ type usageTransport struct{ base http.RoundTripper }
 func (t usageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	evidence, capture := req.Context().Value(usageEvidenceKey{}).(*usageEvidence)
 	if capture {
-		*evidence = usageEvidence{}
+		*evidence = usageEvidence{Usage: nil}
 	} // retries must not inherit a prior attempt
 	resp, err := t.base.RoundTrip(req)
 	if err != nil || !capture || resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -50,9 +51,9 @@ func (t usageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
-	if err := jsonv2.Unmarshal(raw, evidence); err != nil {
+	if unmarshalErr := jsonv2.Unmarshal(raw, evidence); unmarshalErr != nil {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("ark usage evidence: %w", err)
+		return nil, fmt.Errorf("ark usage evidence: %w", unmarshalErr)
 	}
 	return resp, nil
 }
@@ -79,7 +80,7 @@ type usageUnmarshaler struct {
 }
 
 func (u *usageUnmarshaler) Unmarshal(raw []byte, value any) error {
-	u.evidence = usageEvidence{} // usage can disappear again in the next frame
+	u.evidence = usageEvidence{Usage: nil} // usage can disappear again in the next frame
 	if _, frame := value.(*arkmodel.ChatCompletionStreamResponse); frame {
 		// The SDK only recognizes errors when the JSON starts with {"error":.
 		// A normal SSE frame may carry the same envelope in any field order.

@@ -18,8 +18,16 @@ import (
 // infers how the provider interprets the result.
 func RequestParameters[T any](build func(loom.ChatRequest) (T, error), reasoning loom.Reasoning) (map[string]any, error) {
 	request, err := build(loom.ChatRequest{
-		Messages:  []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("probe")}}},
-		Reasoning: reasoning,
+		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("probe")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+		Reasoning:        reasoning,
+		Tools:            nil,
+		ToolChoice:       nil,
+		Temperature:      nil,
+		TopP:             nil,
+		MaxTokens:        nil,
+		Stop:             nil,
+		ResponseFormat:   "",
+		StructuredOutput: nil,
 	})
 	if err != nil {
 		return nil, err
@@ -29,8 +37,8 @@ func RequestParameters[T any](build func(loom.ChatRequest) (T, error), reasoning
 		return nil, err
 	}
 	var body map[string]any
-	if err := jsonv2.Unmarshal(data, &body); err != nil {
-		return nil, err
+	if unmarshalErr := jsonv2.Unmarshal(data, &body); unmarshalErr != nil {
+		return nil, unmarshalErr
 	}
 	out := map[string]any{}
 	for _, key := range []string{"thinking", "reasoning", "reasoning_effort"} {

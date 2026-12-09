@@ -23,6 +23,16 @@ import (
 	"github.com/loomagent/loom/internal/schema"
 )
 
+// JSON type names and literals the validator handles specially.
+const (
+	jsonNull       = "null"
+	jsonArray      = "array"
+	jsonBoolean    = "boolean"
+	jsonTypeNumber = "number"
+	jsonObject     = "object"
+	jsonString     = "string"
+)
+
 // Validator is an immutable compiled contract.
 type Validator struct {
 	schema *schema.Schema
@@ -64,7 +74,7 @@ func Compile(s *schema.Schema) (*Validator, error) {
 
 // Validate checks one already syntax-validated JSON value.
 func (v *Validator) Validate(raw jsontext.Value) *ValidationError {
-	run := &validation{patterns: v.patterns}
+	run := &validation{patterns: v.patterns, violations: nil}
 	run.visit(v.schema, decodeValue(raw), "")
 	if len(run.violations) == 0 {
 		return nil
@@ -133,7 +143,7 @@ func decodeValue(raw jsontext.Value) any {
 		return true
 	case "false":
 		return false
-	case "null":
+	case jsonNull:
 		return nil
 	}
 	return jsonNumber(string(trimmed))
@@ -184,7 +194,7 @@ func checkSupported(s *schema.Schema, path string, patterns map[*schema.Schema]*
 
 func knownType(name string) bool {
 	switch name {
-	case "object", "array", "string", "boolean", "null", "number", "integer":
+	case jsonObject, jsonArray, jsonString, jsonBoolean, jsonNull, jsonTypeNumber, "integer":
 		return true
 	default:
 		return false
@@ -330,21 +340,21 @@ func joinPointer(pointer, name string) string {
 
 func matchesType(want string, value any) bool {
 	switch want {
-	case "object":
+	case jsonObject:
 		_, ok := value.(map[string]any)
 		return ok
-	case "array":
+	case jsonArray:
 		_, ok := value.([]any)
 		return ok
-	case "string":
+	case jsonString:
 		_, ok := value.(string)
 		return ok
-	case "boolean":
+	case jsonBoolean:
 		_, ok := value.(bool)
 		return ok
-	case "null":
+	case jsonNull:
 		return value == nil
-	case "number":
+	case jsonTypeNumber:
 		_, ok := value.(jsonNumber)
 		return ok
 	case "integer":
@@ -365,17 +375,17 @@ func matchesType(want string, value any) bool {
 func jsonTypeName(value any) string {
 	switch value.(type) {
 	case nil:
-		return "null"
+		return jsonNull
 	case bool:
-		return "boolean"
+		return jsonBoolean
 	case jsonNumber:
-		return "number"
+		return jsonTypeNumber
 	case string:
-		return "string"
+		return jsonString
 	case []any:
-		return "array"
+		return jsonArray
 	case map[string]any:
-		return "object"
+		return jsonObject
 	default:
 		return "value"
 	}
@@ -445,10 +455,10 @@ func writeCanonical(builder *strings.Builder, value any) {
 			builder.WriteString("false")
 		}
 	case nil:
-		builder.WriteString("null")
+		builder.WriteString(jsonNull)
 	default:
 		// decodeValue produces only the kinds above.
-		builder.WriteString("null")
+		builder.WriteString(jsonNull)
 	}
 }
 

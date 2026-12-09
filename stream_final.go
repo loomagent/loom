@@ -28,36 +28,10 @@ var ErrEmptyFinalAnswer = errors.New("loom: the model returned an empty final an
 // before committing. On error the partial items remain available, but the answer
 // is not committed. Use RunOptions.StrictSink for mandatory persistence.
 // This helper does not retry a partially delivered answer.
-func StreamLLMToFinalAnswer(ctx context.Context, w TurnWriter, purpose string, model ChatModel, req ChatRequest) (response *ChatResponse, retErr error) {
-	if w == nil || model == nil {
-		return nil, errors.New("loom.StreamLLMToFinalAnswer: writer and model are required")
-	}
-	if len(req.Tools) != 0 || (req.ToolChoice != nil && req.ToolChoice.Mode != ToolChoiceNone) {
-		return nil, errors.New("loom.StreamLLMToFinalAnswer: request must disable tools")
-	}
-	if err := ValidateChatRequest(req); err != nil {
-		return nil, LocalRequestError(err)
-	}
-	provider, modelName := SplitModelName(model.Name())
-	if _, err := ResolveModelReasoning(provider, modelName, model.Capabilities(), req.Reasoning); err != nil {
+func StreamLLMToFinalAnswer(ctx context.Context, w TurnWriter, purpose string, model ChatModel, req ChatRequest) (response *ChatResponse, retErr error) { //nolint:nonamedreturns // the deferred span reads both results, and the result names are part of the documented signature
+	captureContent, err := checkFinalAnswerCall(ctx, w, model, req)
+	if err != nil {
 		return nil, err
-	}
-	if err := finalStreamWriteError(ctx, w); err != nil {
-		return nil, err
-	}
-	captureContent := false
-	if sa, ok := w.(scopeAccessor); ok {
-		state := sa.underlyingScope().state
-		state.mu.Lock()
-		closed, inProgress := state.isClosed(), state.finalAnswerInProgress
-		state.mu.Unlock()
-		if closed {
-			return nil, ErrTurnClosed
-		}
-		if inProgress {
-			return nil, ErrFinalAnswerInProgress
-		}
-		captureContent = state.captureContent
 	}
 	ctx = WithCallScope(ctx, purpose)
 	info := DescribeModel(model)
@@ -72,126 +46,233 @@ func StreamLLMToFinalAnswer(ctx context.Context, w TurnWriter, purpose string, m
 		return nil, err
 	}
 	defer func() { _ = stream.Close() }()
-	response = &ChatResponse{}
-	var content, reasoning strings.Builder
-	var details []jsontext.Value
-	var usage *Usage
-	usageReported := false
+	response = &ChatResponse{Content: "", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}
+	f := &finalAnswerStreamer{
+		w:             w,
+		stream:        stream,
+		purpose:       purpose,
+		info:          info,
+		response:      response,
+		content:       strings.Builder{},
+		reasoning:     strings.Builder{},
+		details:       nil,
+		usage:         nil,
+		usageReported: false,
+		pending:       nil,
+		firstContent:  "",
+		answer:        nil,
+	}
 	// Settle usage before the final answer commits. The deferred call also covers
 	// failures while opening or consuming a stream, without counting usage twice.
-	settle := func() {
-		response.Content = content.String()
-		response.ReasoningContent = reasoning.String()
-		response.ReasoningDetails = joinJSONElements(details)
-		if usage != nil {
-			response.Usage = *usage
-			if !usageReported && nonZeroUsage(*usage) {
-				usageReported = true
-				if sa, ok := w.(scopeAccessor); ok {
-					scope := sa.underlyingScope()
-					scope.state.emitLLMCalled(ctx, scope, response.Model, purpose, *usage, info, response.Model)
-				}
-			}
-		}
-	}
-	defer settle()
+	defer f.settle(ctx)
 
-	var pending *Chunk
-	var firstContent string
-	var answer FinalAnswerStream
-	var consume func(ReasoningStream) error
-	consume = func(rs ReasoningStream) error {
-		for {
-			if err := finalStreamWriteError(ctx, w); err != nil {
-				return err
-			}
-			chunk := pending
-			pending = nil
-			if chunk == nil {
-				var err error
-				chunk, err = stream.Recv()
-				if errors.Is(err, io.EOF) {
-					return finalStreamWriteError(ctx, w)
-				}
-				if err != nil {
-					return err
-				}
-				if chunk == nil {
-					continue
-				}
-			}
-			if chunk.ReasoningContentDelta != "" && rs == nil {
-				pending = chunk
-				return w.StreamReasoning(ctx, "", consume)
-			}
-			if chunk.Usage != nil {
-				usage = chunk.Usage
-			}
-			if chunk.FinishReason != "" {
-				response.FinishReason = chunk.FinishReason
-			}
-			if chunk.Model != "" {
-				response.Model = chunk.Model
-			}
-			if len(chunk.ToolCallDeltas) > 0 {
-				return ErrToolCallInFinalAnswer
-			}
-			if len(chunk.ReasoningDetails) > 0 {
-				var elements []jsontext.Value
-				if err := jsonv2.Unmarshal(chunk.ReasoningDetails, &elements); err == nil {
-					details = append(details, elements...)
-				}
-			}
-			if chunk.ReasoningContentDelta != "" {
-				reasoning.WriteString(chunk.ReasoningContentDelta)
-				if err := rs.AppendText(ctx, chunk.ReasoningContentDelta); err != nil {
-					return err
-				}
-			}
-			if chunk.ContentDelta != "" {
-				content.WriteString(chunk.ContentDelta)
-				if answer == nil {
-					// Close the initial reasoning item before opening the answer.
-					// Only this single content frame is held, never the whole answer.
-					firstContent = chunk.ContentDelta
-					return nil
-				}
-				if err := answer.AppendText(ctx, chunk.ContentDelta); err != nil {
-					return err
-				}
-			}
-		}
+	if consumeErr := f.consume(ctx, nil); consumeErr != nil {
+		return response, consumeErr
 	}
-	finish := func() error {
-		settle()
-		if err := finalStreamWriteError(ctx, w); err != nil {
-			return err
-		}
-		return validateFinalAnswer(response)
+	if f.firstContent == "" {
+		return response, f.finish(ctx)
 	}
-	if err := consume(nil); err != nil {
-		return response, err
-	}
-	if firstContent == "" {
-		return response, finish()
-	}
-	err = w.StreamFinalAnswer(ctx, func(fs FinalAnswerStream) error {
-		answer = fs
-		if err := finalStreamWriteError(ctx, w); err != nil {
-			return err
-		}
-		if err := fs.AppendText(ctx, firstContent); err != nil {
-			return err
-		}
-		if err := consume(nil); err != nil {
-			return err
-		}
-		return finish()
-	})
+	err = w.StreamFinalAnswer(ctx, func(fs FinalAnswerStream) error { return f.deliver(ctx, fs) })
 	if err == nil {
 		err = finalStreamWriteError(ctx, w)
 	}
 	return response, err
+}
+
+// checkFinalAnswerCall validates the arguments and the Turn before a final
+// answer call, and reports whether the Turn captures content.
+func checkFinalAnswerCall(ctx context.Context, w TurnWriter, model ChatModel, req ChatRequest) (bool, error) {
+	if w == nil || model == nil {
+		return false, errors.New("loom.StreamLLMToFinalAnswer: writer and model are required")
+	}
+	if len(req.Tools) != 0 || (req.ToolChoice != nil && req.ToolChoice.Mode != ToolChoiceNone) {
+		return false, errors.New("loom.StreamLLMToFinalAnswer: request must disable tools")
+	}
+	if err := ValidateChatRequest(req); err != nil {
+		return false, LocalRequestError(err)
+	}
+	provider, modelName := SplitModelName(model.Name())
+	if _, err := ResolveModelReasoning(provider, modelName, model.Capabilities(), req.Reasoning); err != nil {
+		return false, err
+	}
+	if err := finalStreamWriteError(ctx, w); err != nil {
+		return false, err
+	}
+	sa, ok := w.(scopeAccessor)
+	if !ok {
+		return false, nil
+	}
+	state := sa.underlyingScope().state
+	state.mu.Lock()
+	closed, inProgress := state.isClosed(), state.finalAnswerInProgress
+	state.mu.Unlock()
+	if closed {
+		return false, ErrTurnClosed
+	}
+	if inProgress {
+		return false, ErrFinalAnswerInProgress
+	}
+	return state.captureContent, nil
+}
+
+// finalAnswerStreamer carries one final answer call's stream and accumulated
+// output across the reasoning and answer items.
+type finalAnswerStreamer struct {
+	w             TurnWriter
+	stream        Stream
+	purpose       string
+	info          ModelInfo
+	response      *ChatResponse
+	content       strings.Builder
+	reasoning     strings.Builder
+	details       []jsontext.Value
+	usage         *Usage
+	usageReported bool
+	// pending holds the first reasoning frame while the reasoning item opens.
+	pending *Chunk
+	// firstContent holds the first content frame while the answer item opens.
+	firstContent string
+	answer       FinalAnswerStream
+}
+
+// settle copies the accumulated output into response and reports usage once.
+func (f *finalAnswerStreamer) settle(ctx context.Context) {
+	f.response.Content = f.content.String()
+	f.response.ReasoningContent = f.reasoning.String()
+	f.response.ReasoningDetails = joinJSONElements(f.details)
+	if f.usage == nil {
+		return
+	}
+	f.response.Usage = *f.usage
+	if f.usageReported || !nonZeroUsage(*f.usage) {
+		return
+	}
+	f.usageReported = true
+	if sa, ok := f.w.(scopeAccessor); ok {
+		scope := sa.underlyingScope()
+		scope.state.emitLLMCalled(ctx, scope, f.response.Model, f.purpose, *f.usage, f.info, f.response.Model)
+	}
+}
+
+// consume reads frames until EOF or until the first content frame while no
+// answer item is open. The first reasoning frame opens a reasoning item and
+// continues consuming inside it.
+func (f *finalAnswerStreamer) consume(ctx context.Context, rs ReasoningStream) error {
+	for {
+		if writeErr := finalStreamWriteError(ctx, f.w); writeErr != nil {
+			return writeErr
+		}
+		chunk, eof, recvErr := f.nextChunk()
+		if eof {
+			return finalStreamWriteError(ctx, f.w)
+		}
+		if recvErr != nil {
+			return recvErr
+		}
+		if chunk == nil {
+			continue
+		}
+		if chunk.ReasoningContentDelta != "" && rs == nil {
+			f.pending = chunk
+			return f.w.StreamReasoning(ctx, "", func(inner ReasoningStream) error { return f.consume(ctx, inner) })
+		}
+		stop, applyErr := f.apply(ctx, rs, chunk)
+		if applyErr != nil {
+			return applyErr
+		}
+		if stop {
+			return nil
+		}
+	}
+}
+
+// nextChunk returns the held frame, or the next frame from the stream and
+// whether the stream has ended.
+func (f *finalAnswerStreamer) nextChunk() (*Chunk, bool, error) {
+	chunk := f.pending
+	f.pending = nil
+	if chunk != nil {
+		return chunk, false, nil
+	}
+	chunk, err := f.stream.Recv()
+	if errors.Is(err, io.EOF) {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return chunk, false, nil
+}
+
+// apply records one frame and writes its deltas. It reports stop when the
+// first content frame must wait for the answer item to open.
+func (f *finalAnswerStreamer) apply(ctx context.Context, rs ReasoningStream, chunk *Chunk) (bool, error) {
+	if chunk.Usage != nil {
+		f.usage = chunk.Usage
+	}
+	if chunk.FinishReason != "" {
+		f.response.FinishReason = chunk.FinishReason
+	}
+	if chunk.Model != "" {
+		f.response.Model = chunk.Model
+	}
+	if len(chunk.ToolCallDeltas) > 0 {
+		return false, ErrToolCallInFinalAnswer
+	}
+	if len(chunk.ReasoningDetails) > 0 {
+		var elements []jsontext.Value
+		if unmarshalErr := jsonv2.Unmarshal(chunk.ReasoningDetails, &elements); unmarshalErr == nil {
+			f.details = append(f.details, elements...)
+		}
+	}
+	if chunk.ReasoningContentDelta != "" {
+		f.reasoning.WriteString(chunk.ReasoningContentDelta)
+		if appendTextErr := rs.AppendText(ctx, chunk.ReasoningContentDelta); appendTextErr != nil {
+			return false, appendTextErr
+		}
+	}
+	if chunk.ContentDelta == "" {
+		return false, nil
+	}
+	f.content.WriteString(chunk.ContentDelta)
+	if f.answer == nil {
+		// Close the initial reasoning item before opening the answer.
+		// Only this single content frame is held, never the whole answer.
+		f.firstContent = chunk.ContentDelta
+		return true, nil
+	}
+	if appendTextErr := f.answer.AppendText(ctx, chunk.ContentDelta); appendTextErr != nil {
+		return false, appendTextErr
+	}
+	return false, nil
+}
+
+// deliver writes the held first content frame and the rest of the stream to
+// the answer item, then validates the answer before it commits.
+func (f *finalAnswerStreamer) deliver(ctx context.Context, fs FinalAnswerStream) error {
+	f.answer = fs
+	if writeErr := finalStreamWriteError(ctx, f.w); writeErr != nil {
+		return writeErr
+	}
+	if appendTextErr := fs.AppendText(ctx, f.firstContent); appendTextErr != nil {
+		return appendTextErr
+	}
+	if consumeErr := f.consume(ctx, nil); consumeErr != nil {
+		return consumeErr
+	}
+	return f.finish(ctx)
+}
+
+func (f *finalAnswerStreamer) finish(ctx context.Context) error {
+	f.settle(ctx)
+	if writeErr := finalStreamWriteError(ctx, f.w); writeErr != nil {
+		return writeErr
+	}
+	return validateFinalAnswer(f.response)
+}
+
+func errFinalAnswerNotStopped(reason FinishReason) error {
+	return fmt.Errorf("loom: final answer requires a normal stop, got %q", reason)
 }
 
 func validateFinalAnswer(response *ChatResponse) error {
@@ -203,8 +284,10 @@ func validateFinalAnswer(response *ChatResponse) error {
 		return ErrOutputTruncated
 	case FinishReasonToolCalls:
 		return ErrToolCallInFinalAnswer
+	case FinishReasonError:
+		return errFinalAnswerNotStopped(response.FinishReason)
 	default:
-		return fmt.Errorf("loom: final answer requires a normal stop, got %q", response.FinishReason)
+		return errFinalAnswerNotStopped(response.FinishReason)
 	}
 	if strings.TrimSpace(response.Content) == "" {
 		return ErrEmptyFinalAnswer

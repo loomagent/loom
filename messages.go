@@ -66,8 +66,15 @@ func turnToMessages(turn *Turn) []Message {
 	// clearing it.
 	appendAssistantMsg := func(content string, calls []ToolCall) {
 		msg := Message{
-			Role:  RoleAssistant,
-			Parts: []ContentPart{TextPart(content)},
+			Role:             RoleAssistant,
+			Parts:            []ContentPart{TextPart(content)},
+			source:           "",
+			purpose:          "",
+			ReasoningContent: "",
+			ToolCalls:        nil,
+			ReasoningDetails: nil,
+			Name:             "",
+			ToolCallID:       "",
 		}
 		if len(calls) > 0 {
 			msg.ToolCalls = calls
@@ -114,9 +121,15 @@ func turnToMessages(turn *Turn) []Message {
 		case ItemKindToolResult:
 			flushCalls() // fold the accumulated tool calls into an assistant message first
 			out = append(out, Message{
-				Role:       RoleTool,
-				ToolCallID: it.ToolCallID,
-				Parts:      []ContentPart{TextPart(it.Output)},
+				Role:             RoleTool,
+				ToolCallID:       it.ToolCallID,
+				Parts:            []ContentPart{TextPart(it.Output)},
+				source:           "",
+				purpose:          "",
+				ReasoningContent: "",
+				ToolCalls:        nil,
+				ReasoningDetails: nil,
+				Name:             "",
 			})
 
 		case ItemKindFinalAnswer:
@@ -181,6 +194,10 @@ func AppendAssistantTurn(msgs []Message, resp *ChatResponse, results []ToolExecR
 		// back on the message that continues it.
 		ReasoningDetails: resp.ReasoningDetails,
 		ToolCalls:        resp.ToolCalls,
+		source:           "",
+		purpose:          "",
+		Name:             "",
+		ToolCallID:       "",
 	})
 	for _, r := range results {
 		content := r.Output
@@ -188,9 +205,15 @@ func AppendAssistantTurn(msgs []Message, resp *ChatResponse, results []ToolExecR
 			content = "tool execution error: " + modelText(r.Err)
 		}
 		msgs = append(msgs, Message{
-			Role:       RoleTool,
-			ToolCallID: r.Call.ID,
-			Parts:      []ContentPart{TextPart(content)},
+			Role:             RoleTool,
+			ToolCallID:       r.Call.ID,
+			Parts:            []ContentPart{TextPart(content)},
+			source:           "",
+			purpose:          "",
+			ReasoningContent: "",
+			ToolCalls:        nil,
+			ReasoningDetails: nil,
+			Name:             "",
 		})
 	}
 	return msgs

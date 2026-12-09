@@ -1,19 +1,31 @@
-package loom
+package loom_test
 
 import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/loomagent/loom"
 )
 
 func TestRun_Completed(t *testing.T) {
-	sink := NewMemorySink()
-	turn, err := Run(context.Background(), func(ctx context.Context, w TurnWriter, history []Turn, input UserMessage) error {
-		return w.FinalAnswer(ctx, "answer: "+TextOf(input.Parts))
-	}, RunOptions{
+	t.Parallel()
+
+	sink := loom.NewMemorySink()
+	turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, input loom.UserMessage) error {
+		return w.FinalAnswer(ctx, "answer: "+loom.TextOf(input.Parts))
+	}, loom.RunOptions{
 		ConversationID: "conv_test",
-		Sinks:          []Sink{sink},
-		Input:          TextUserMessage("hello"),
+		Sinks:          []loom.Sink{sink},
+		Input:          loom.TextUserMessage("hello"),
+		History:        nil,
+		TurnIndex:      0,
+		Metadata:       nil,
+		OnSinkErr:      nil,
+		StrictSink:     false,
+		CaptureContent: false,
+		AgentName:      "",
+		SpanAttributes: nil,
 	})
 
 	if err != nil {
@@ -22,17 +34,17 @@ func TestRun_Completed(t *testing.T) {
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
 	}
-	if turn.Status != TurnStatusCompleted {
+	if turn.Status != loom.TurnStatusCompleted {
 		t.Errorf("status = %v, want completed", turn.Status)
 	}
-	if turn.CloseReason == nil || turn.CloseReason.Code != CloseCodeFinalAnswer {
+	if turn.CloseReason == nil || turn.CloseReason.Code != loom.CloseCodeFinalAnswer {
 		t.Errorf("close reason = %+v", turn.CloseReason)
 	}
 	// Run no longer writes a user_message, so only final_answer appears
 	if len(turn.Items) != 1 {
 		t.Fatalf("items count = %d, want 1", len(turn.Items))
 	}
-	if turn.Items[0].Kind != ItemKindFinalAnswer || turn.Items[0].Text != "answer: hello" {
+	if turn.Items[0].Kind != loom.ItemKindFinalAnswer || turn.Items[0].Text != "answer: hello" {
 		t.Errorf("first item: %+v", turn.Items[0])
 	}
 	if turn.Items[0].Path != "turn[0].final_answer[0]" {
@@ -48,14 +60,24 @@ func TestRun_Completed(t *testing.T) {
 }
 
 func TestRun_AgentError(t *testing.T) {
-	sink := NewMemorySink()
+	t.Parallel()
+
+	sink := loom.NewMemorySink()
 	sentinel := errors.New("boom")
-	turn, err := Run(context.Background(), func(ctx context.Context, w TurnWriter, history []Turn, input UserMessage) error {
+	turn, err := loom.Run(t.Context(), func(_ context.Context, _ loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		return sentinel
-	}, RunOptions{
+	}, loom.RunOptions{
 		ConversationID: "conv_test",
-		Sinks:          []Sink{sink},
-		Input:          TextUserMessage("x"),
+		Sinks:          []loom.Sink{sink},
+		Input:          loom.TextUserMessage("x"),
+		History:        nil,
+		TurnIndex:      0,
+		Metadata:       nil,
+		OnSinkErr:      nil,
+		StrictSink:     false,
+		CaptureContent: false,
+		AgentName:      "",
+		SpanAttributes: nil,
 	})
 
 	if !errors.Is(err, sentinel) {
@@ -64,22 +86,32 @@ func TestRun_AgentError(t *testing.T) {
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
 	}
-	if turn.Status != TurnStatusFailed {
+	if turn.Status != loom.TurnStatusFailed {
 		t.Errorf("status = %v, want failed", turn.Status)
 	}
-	if turn.CloseReason == nil || turn.CloseReason.Code != CloseCodeAgentError {
+	if turn.CloseReason == nil || turn.CloseReason.Code != loom.CloseCodeAgentError {
 		t.Errorf("close reason = %+v", turn.CloseReason)
 	}
 }
 
 func TestRun_NoFinalAnswer(t *testing.T) {
-	sink := NewMemorySink()
-	turn, err := Run(context.Background(), func(ctx context.Context, w TurnWriter, history []Turn, input UserMessage) error {
+	t.Parallel()
+
+	sink := loom.NewMemorySink()
+	turn, err := loom.Run(t.Context(), func(_ context.Context, _ loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		return nil // no FinalAnswer
-	}, RunOptions{
+	}, loom.RunOptions{
 		ConversationID: "conv_test",
-		Sinks:          []Sink{sink},
-		Input:          TextUserMessage("x"),
+		Sinks:          []loom.Sink{sink},
+		Input:          loom.TextUserMessage("x"),
+		History:        nil,
+		TurnIndex:      0,
+		Metadata:       nil,
+		OnSinkErr:      nil,
+		StrictSink:     false,
+		CaptureContent: false,
+		AgentName:      "",
+		SpanAttributes: nil,
 	})
 
 	if err != nil {
@@ -88,22 +120,32 @@ func TestRun_NoFinalAnswer(t *testing.T) {
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
 	}
-	if turn.Status != TurnStatusFailed {
+	if turn.Status != loom.TurnStatusFailed {
 		t.Errorf("status = %v, want failed", turn.Status)
 	}
-	if turn.CloseReason == nil || turn.CloseReason.Code != CloseCodeNoFinal {
+	if turn.CloseReason == nil || turn.CloseReason.Code != loom.CloseCodeNoFinal {
 		t.Errorf("close reason = %+v", turn.CloseReason)
 	}
 }
 
 func TestRun_Cancelled(t *testing.T) {
-	sink := NewMemorySink()
-	turn, err := Run(context.Background(), func(ctx context.Context, w TurnWriter, history []Turn, input UserMessage) error {
+	t.Parallel()
+
+	sink := loom.NewMemorySink()
+	turn, err := loom.Run(t.Context(), func(_ context.Context, _ loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		return context.Canceled
-	}, RunOptions{
+	}, loom.RunOptions{
 		ConversationID: "conv_test",
-		Sinks:          []Sink{sink},
-		Input:          TextUserMessage("x"),
+		Sinks:          []loom.Sink{sink},
+		Input:          loom.TextUserMessage("x"),
+		History:        nil,
+		TurnIndex:      0,
+		Metadata:       nil,
+		OnSinkErr:      nil,
+		StrictSink:     false,
+		CaptureContent: false,
+		AgentName:      "",
+		SpanAttributes: nil,
 	})
 
 	if err != nil {
@@ -112,24 +154,34 @@ func TestRun_Cancelled(t *testing.T) {
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
 	}
-	if turn.Status != TurnStatusCancelled {
+	if turn.Status != loom.TurnStatusCancelled {
 		t.Errorf("status = %v, want cancelled", turn.Status)
 	}
-	if turn.CloseReason == nil || turn.CloseReason.Code != CloseCodeUserCancel {
+	if turn.CloseReason == nil || turn.CloseReason.Code != loom.CloseCodeUserCancel {
 		t.Errorf("close reason = %+v", turn.CloseReason)
 	}
 }
 
 func TestRun_CancelledStepItem(t *testing.T) {
-	sink := NewMemorySink()
-	turn, err := Run(context.Background(), func(ctx context.Context, w TurnWriter, history []Turn, input UserMessage) error {
-		return w.Step(ctx, "running", func(ctx context.Context, s Step) error {
+	t.Parallel()
+
+	sink := loom.NewMemorySink()
+	turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		return w.Step(ctx, "running", func(_ context.Context, _ loom.Step) error {
 			return context.Canceled
 		})
-	}, RunOptions{
+	}, loom.RunOptions{
 		ConversationID: "conv_test",
-		Sinks:          []Sink{sink},
-		Input:          TextUserMessage("x"),
+		Sinks:          []loom.Sink{sink},
+		Input:          loom.TextUserMessage("x"),
+		History:        nil,
+		TurnIndex:      0,
+		Metadata:       nil,
+		OnSinkErr:      nil,
+		StrictSink:     false,
+		CaptureContent: false,
+		AgentName:      "",
+		SpanAttributes: nil,
 	})
 
 	if err != nil {
@@ -138,56 +190,80 @@ func TestRun_CancelledStepItem(t *testing.T) {
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
 	}
-	if turn.Status != TurnStatusCancelled {
+	if turn.Status != loom.TurnStatusCancelled {
 		t.Errorf("status = %v, want cancelled", turn.Status)
 	}
 	if len(turn.Items) != 1 {
 		t.Fatalf("items count = %d, want 1", len(turn.Items))
 	}
-	if turn.Items[0].Status != ItemStatusCancelled || turn.Items[0].Error != nil {
+	if turn.Items[0].Status != loom.ItemStatusCancelled || turn.Items[0].Error != nil {
 		t.Errorf("step item = %+v, want cancelled without error", turn.Items[0])
 	}
 }
 
 func TestRun_ContextCancelCauseHostShutdown(t *testing.T) {
-	ctx, cancel := context.WithCancelCause(context.Background())
-	turn, err := Run(ctx, func(ctx context.Context, w TurnWriter, history []Turn, input UserMessage) error {
-		cancel(ErrHostShutdown)
+	t.Parallel()
+
+	ctx, cancel := context.WithCancelCause(t.Context())
+	turn, err := loom.Run(ctx, func(ctx context.Context, _ loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		cancel(loom.ErrHostShutdown)
 		return ctx.Err()
-	}, RunOptions{
+	}, loom.RunOptions{
 		ConversationID: "conv_test",
-		Input:          TextUserMessage("x"),
+		Input:          loom.TextUserMessage("x"),
+		Sinks:          nil,
+		History:        nil,
+		TurnIndex:      0,
+		Metadata:       nil,
+		OnSinkErr:      nil,
+		StrictSink:     false,
+		CaptureContent: false,
+		AgentName:      "",
+		SpanAttributes: nil,
 	})
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if turn.CloseReason == nil || turn.CloseReason.Code != CloseCodeHostShutdown {
+	if turn.CloseReason == nil || turn.CloseReason.Code != loom.CloseCodeHostShutdown {
 		t.Fatalf("close reason = %+v, want host_shutdown", turn.CloseReason)
 	}
 }
 
 func TestRun_ContextCancelCauseExternalCancel(t *testing.T) {
-	ctx, cancel := context.WithCancelCause(context.Background())
-	turn, err := Run(ctx, func(ctx context.Context, w TurnWriter, history []Turn, input UserMessage) error {
-		cancel(ErrExternalCancel)
+	t.Parallel()
+
+	ctx, cancel := context.WithCancelCause(t.Context())
+	turn, err := loom.Run(ctx, func(ctx context.Context, _ loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		cancel(loom.ErrExternalCancel)
 		return ctx.Err()
-	}, RunOptions{
+	}, loom.RunOptions{
 		ConversationID: "conv_test",
-		Input:          TextUserMessage("x"),
+		Input:          loom.TextUserMessage("x"),
+		Sinks:          nil,
+		History:        nil,
+		TurnIndex:      0,
+		Metadata:       nil,
+		OnSinkErr:      nil,
+		StrictSink:     false,
+		CaptureContent: false,
+		AgentName:      "",
+		SpanAttributes: nil,
 	})
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if turn.CloseReason == nil || turn.CloseReason.Code != CloseCodeExternalCancel {
+	if turn.CloseReason == nil || turn.CloseReason.Code != loom.CloseCodeExternalCancel {
 		t.Fatalf("close reason = %+v, want external_cancel", turn.CloseReason)
 	}
 }
 
 func TestRun_StepNesting(t *testing.T) {
-	sink := NewMemorySink()
-	turn, err := Run(context.Background(), func(ctx context.Context, w TurnWriter, history []Turn, input UserMessage) error {
-		err := w.Step(ctx, "research", func(ctx context.Context, s Step) error {
-			return s.Step(ctx, "round 1", func(ctx context.Context, round Step) error {
+	t.Parallel()
+
+	sink := loom.NewMemorySink()
+	turn, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		err := w.Step(ctx, "research", func(ctx context.Context, s loom.Step) error {
+			return s.Step(ctx, "round 1", func(ctx context.Context, round loom.Step) error {
 				return round.WriteReasoning(ctx, "plan", "...")
 			})
 		})
@@ -195,10 +271,18 @@ func TestRun_StepNesting(t *testing.T) {
 			return err
 		}
 		return w.FinalAnswer(ctx, "done")
-	}, RunOptions{
+	}, loom.RunOptions{
 		ConversationID: "conv_test",
-		Sinks:          []Sink{sink},
-		Input:          TextUserMessage("x"),
+		Sinks:          []loom.Sink{sink},
+		Input:          loom.TextUserMessage("x"),
+		History:        nil,
+		TurnIndex:      0,
+		Metadata:       nil,
+		OnSinkErr:      nil,
+		StrictSink:     false,
+		CaptureContent: false,
+		AgentName:      "",
+		SpanAttributes: nil,
 	})
 
 	if err != nil {
@@ -207,7 +291,7 @@ func TestRun_StepNesting(t *testing.T) {
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
 	}
-	if turn.Status != TurnStatusCompleted {
+	if turn.Status != loom.TurnStatusCompleted {
 		t.Errorf("status = %v", turn.Status)
 	}
 	// Root items: step[0] ("research"), final_answer
@@ -215,7 +299,7 @@ func TestRun_StepNesting(t *testing.T) {
 		t.Fatalf("root items = %d, want 2", len(turn.Items))
 	}
 	stage := turn.Items[0]
-	if stage.Kind != ItemKindStep || stage.Label != "research" {
+	if stage.Kind != loom.ItemKindStep || stage.Label != "research" {
 		t.Errorf("stage: %+v", stage)
 	}
 	if stage.Path != "turn[0].step[0]" {
@@ -228,7 +312,7 @@ func TestRun_StepNesting(t *testing.T) {
 	if round.Path != "turn[0].step[0].step[0]" {
 		t.Errorf("round path: %q", round.Path)
 	}
-	if len(round.Children) != 1 || round.Children[0].Kind != ItemKindReasoning {
+	if len(round.Children) != 1 || round.Children[0].Kind != loom.ItemKindReasoning {
 		t.Errorf("round children: %+v", round.Children)
 	}
 	if round.Children[0].Path != "turn[0].step[0].step[0].reasoning[0]" {

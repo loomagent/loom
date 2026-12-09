@@ -74,7 +74,7 @@ func New(config Config) (*Policy, error) {
 	if strings.TrimSpace(config.ReasoningLabel) == "" {
 		config.ReasoningLabel = "reviewer"
 	}
-	return &Policy{cfg: config}, nil
+	return &Policy{cfg: config, mu: sync.Mutex{}, rounds: 0, reviewed: false, sufficient: false}, nil
 }
 
 func (p *Policy) AfterTools(ctx context.Context, w loom.Writer, state react.State, results []loom.ToolExecResult) (react.AfterToolsDecision, error) {
@@ -95,12 +95,12 @@ func (p *Policy) AfterTools(ctx context.Context, w loom.Writer, state react.Stat
 	p.reviewed = true
 	p.sufficient = assessment.Sufficient
 	if summary := strings.TrimSpace(assessment.Summary); summary != "" {
-		if err := w.WriteReasoning(ctx, p.cfg.ReasoningLabel, summary); err != nil {
-			return react.AfterToolsDecision{}, err
+		if writeReasoningErr := w.WriteReasoning(ctx, p.cfg.ReasoningLabel, summary); writeReasoningErr != nil {
+			return react.AfterToolsDecision{}, writeReasoningErr
 		}
 	}
 	if assessment.Sufficient && p.cfg.StopWhenSufficient {
-		return react.AfterToolsDecision{Stop: true, FinalContent: assessment.Summary}, nil
+		return react.AfterToolsDecision{Stop: true, FinalContent: assessment.Summary, Messages: nil}, nil
 	}
 	if !assessment.Sufficient {
 		instruction := strings.TrimSpace(assessment.Instruction)
@@ -109,8 +109,8 @@ func (p *Policy) AfterTools(ctx context.Context, w loom.Writer, state react.Stat
 		}
 		if instruction != "" {
 			messages := append([]loom.Message(nil), state.Messages...)
-			messages = append(messages, loom.Message{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart(instruction)}})
-			return react.AfterToolsDecision{Messages: messages}, nil
+			messages = append(messages, loom.Message{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart(instruction)}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""})
+			return react.AfterToolsDecision{Messages: messages, Stop: false, FinalContent: ""}, nil
 		}
 	}
 	return react.AfterToolsDecision{}, nil

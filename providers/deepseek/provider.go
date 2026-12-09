@@ -42,6 +42,9 @@ import (
 	"github.com/loomagent/loom/providers/internal/openaicompat"
 )
 
+// invalidRequestError is the type and code DeepSeek reports for a rejected request.
+const invalidRequestError = "invalid_request_error"
+
 // DefaultBaseURL is the DeepSeek API endpoint.
 const DefaultBaseURL = "https://api.deepseek.com"
 
@@ -119,7 +122,7 @@ func New(cfg Config) (*Model, error) {
 	// Capabilities come from the caller or modelfactory; no model default is hardcoded
 	// here. Building the model without them leaves every capability undeclared, so each
 	// check passes requests through.
-	capabilities := loom.ModelCapabilities{}
+	capabilities := loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
 	if cfg.Capabilities != nil {
 		capabilities = cfg.Capabilities.Clone()
 	}
@@ -174,7 +177,7 @@ func (m *Model) chatRaw(ctx context.Context, dsReq openai.ChatCompletionNewParam
 	if err != nil {
 		return nil, fmt.Errorf("loom/deepseek: chat: %w", normalizeDeepSeekError(err))
 	}
-	response, err := wire.Response(out)
+	response, err := wire().Response(out)
 	if err != nil {
 		return nil, fmt.Errorf("loom/deepseek: chat: %w", err)
 	}
@@ -184,10 +187,15 @@ func (m *Model) chatRaw(ctx context.Context, dsReq openai.ChatCompletionNewParam
 // wire is what this provider does differently when a response is read back. The request
 // shape stays here; reading a completion and reading a stream are the same work for every
 // provider on this wire format.
-var wire = openaicompat.Provider{
-	FinishReason:   translateFinishReason,
-	ReasoningField: openaicompat.ReasoningContentField,
-	NormalizeError: normalizeDeepSeekError,
+func wire() openaicompat.Provider {
+	return openaicompat.Provider{
+		FinishReason:          translateFinishReason,
+		ReasoningField:        openaicompat.ReasoningContentField,
+		NormalizeError:        normalizeDeepSeekError,
+		Reasoning:             nil,
+		CheckFinish:           nil,
+		ReasoningDetailsField: "",
+	}
 }
 
 // Stream implements loom.ChatModel.Stream with automatic retries, up to the first-frame
@@ -201,7 +209,7 @@ func (m *Model) Stream(ctx context.Context, req loom.ChatRequest) (loom.Stream, 
 	}
 	dsReq.StreamOptions.IncludeUsage = param.NewOpt(true)
 	return loom.StreamWithRetry(ctx, classifier{}, m.retryCfg, func(streamCtx context.Context) (loom.Stream, error) {
-		return wire.Stream(m.client.Chat.Completions.NewStreaming(streamCtx, dsReq)), nil
+		return wire().Stream(m.client.Chat.Completions.NewStreaming(streamCtx, dsReq)), nil
 	})
 }
 
@@ -209,17 +217,16 @@ func (m *Model) Stream(ctx context.Context, req loom.ChatRequest) (loom.Stream, 
 // protocol fields. It does not infer capabilities from the provider/model name.
 func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewParams, err error) {
 	defer func() { err = loom.LocalRequestError(err) }()
-	if err := loom.ValidateChatRequest(req); err != nil {
-		return openai.ChatCompletionNewParams{}, err
+	if validateChatRequestErr := loom.ValidateChatRequest(req); validateChatRequestErr != nil {
+		return openai.ChatCompletionNewParams{}, validateChatRequestErr
 	}
-	messages, err := wire.Messages(req.Messages)
+	messages, err := wire().Messages(req.Messages)
 	if err != nil {
 		return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/deepseek: translate messages: %w", err)
 	}
-	out := openai.ChatCompletionNewParams{
-		Model:    m.name,
-		Messages: messages,
-	}
+	var out openai.ChatCompletionNewParams
+	out.Model = m.name
+	out.Messages = messages
 	if req.Temperature != nil {
 		out.Temperature = param.NewOpt(*req.Temperature)
 	}
@@ -237,8 +244,8 @@ func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewPa
 	default:
 		out.Stop.OfStringArray = req.Stop
 	}
-	if err := loom.CheckRequestAgainstCapabilities(m.capabilities, req); err != nil {
-		return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/deepseek: %w", err)
+	if checkRequestAgainstCapabilitiesErr := loom.CheckRequestAgainstCapabilities(m.capabilities, req); checkRequestAgainstCapabilitiesErr != nil {
+		return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/deepseek: %w", checkRequestAgainstCapabilitiesErr)
 	}
 	resolved, err := loom.ResolveModelReasoning("deepseek", m.name, m.capabilities, req.Reasoning)
 	if err != nil {
@@ -259,44 +266,8 @@ func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewPa
 	}
 	out.ReasoningEffort = shared.ReasoningEffort(resolved.Effort)
 
-	if req.StructuredOutput != nil {
-		switch req.StructuredOutput.Mode {
-		case loom.StructuredOutputJSONObject:
-			out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{}
-		case loom.StructuredOutputJSONSchema:
-			if req.StructuredOutput.Schema == nil {
-				return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/deepseek: json_schema structured output has no schema")
-			}
-			out.ResponseFormat.OfJSONSchema = &shared.ResponseFormatJSONSchemaParam{
-				JSONSchema: shared.ResponseFormatJSONSchemaJSONSchemaParam{
-					Name:        loom.NormalizeStructuredOutputName(req.StructuredOutput.Name),
-					Description: param.NewOpt(req.StructuredOutput.Description),
-					Schema:      req.StructuredOutput.Schema,
-					// strict is always true: a provider's hard guarantee that the output conforms
-					// is always what the caller wants; see the loom.StructuredOutput comment
-					Strict: param.NewOpt(true),
-				},
-			}
-		case loom.StructuredOutputUnsupported:
-			// send nothing
-		case loom.StructuredOutputNone:
-			// The request side forbids none, which is reserved for capability declarations;
-			// CheckRequestAgainstCapabilities already rejects it earlier
-			return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/deepseek: StructuredOutput.Mode may not be %q", req.StructuredOutput.Mode)
-		default:
-			return openai.ChatCompletionNewParams{}, fmt.Errorf("loom/deepseek: unknown structured output mode %q", req.StructuredOutput.Mode)
-		}
-	} else {
-		switch req.ResponseFormat {
-		case loom.ResponseFormatJSONObject:
-			out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{}
-		case loom.ResponseFormatText:
-			out.ResponseFormat.OfText = &shared.ResponseFormatTextParam{}
-		case loom.ResponseFormatDefault:
-			// send nothing
-		default:
-			// An unknown format sends nothing
-		}
+	if responseFormatErr := applyResponseFormat(&out, req); responseFormatErr != nil {
+		return openai.ChatCompletionNewParams{}, responseFormatErr
 	}
 	tools, err := openaicompat.Tools(req.Tools)
 	if err != nil {
@@ -307,6 +278,52 @@ func (m *Model) buildRequest(req loom.ChatRequest) (_ openai.ChatCompletionNewPa
 		out.ToolChoice = openaicompat.ToolChoice(req.ToolChoice)
 	}
 	return out, nil
+}
+
+// applyResponseFormat sets the response format the structured output or the
+// plain response format asks for.
+func applyResponseFormat(out *openai.ChatCompletionNewParams, req loom.ChatRequest) error {
+	if req.StructuredOutput == nil {
+		switch req.ResponseFormat {
+		case loom.ResponseFormatJSONObject:
+			out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{Type: ""}
+		case loom.ResponseFormatText:
+			out.ResponseFormat.OfText = &shared.ResponseFormatTextParam{Type: ""}
+		case loom.ResponseFormatDefault:
+			// send nothing
+		default:
+			// An unknown format sends nothing
+		}
+		return nil
+	}
+	switch req.StructuredOutput.Mode {
+	case loom.StructuredOutputJSONObject:
+		out.ResponseFormat.OfJSONObject = &shared.ResponseFormatJSONObjectParam{Type: ""}
+	case loom.StructuredOutputJSONSchema:
+		if req.StructuredOutput.Schema == nil {
+			return fmt.Errorf("loom/deepseek: json_schema structured output has no schema")
+		}
+		out.ResponseFormat.OfJSONSchema = &shared.ResponseFormatJSONSchemaParam{
+			JSONSchema: shared.ResponseFormatJSONSchemaJSONSchemaParam{
+				Name:        loom.NormalizeStructuredOutputName(req.StructuredOutput.Name),
+				Description: param.NewOpt(req.StructuredOutput.Description),
+				Schema:      req.StructuredOutput.Schema,
+				// strict is always true: a provider's hard guarantee that the output conforms
+				// is always what the caller wants; see the loom.StructuredOutput comment
+				Strict: param.NewOpt(true),
+			},
+			Type: "",
+		}
+	case loom.StructuredOutputUnsupported:
+		// send nothing
+	case loom.StructuredOutputNone:
+		// The request side forbids none, which is reserved for capability declarations;
+		// CheckRequestAgainstCapabilities already rejects it earlier
+		return fmt.Errorf("loom/deepseek: StructuredOutput.Mode may not be %q", req.StructuredOutput.Mode)
+	default:
+		return fmt.Errorf("loom/deepseek: unknown structured output mode %q", req.StructuredOutput.Mode)
+	}
+	return nil
 }
 
 // normalizeDeepSeekError maps DeepSeek's own business errors onto loom's sentinels.
@@ -337,13 +354,13 @@ func isDeepSeekContentExistsRisk(err error) bool {
 		// the captured business type/code as well as the exact known message.
 		raw := openaicompat.StreamErrorBody(err)
 		return len(raw) > 0 && jsonv2.Unmarshal(raw, &body) == nil &&
-			body.Code == "invalid_request_error" && body.Type == "invalid_request_error" &&
+			body.Code == invalidRequestError && body.Type == invalidRequestError &&
 			contentExistsRiskMessage.MatchString(strings.TrimSpace(body.Message))
 	}
-	if apiErr.StatusCode != 400 {
+	if apiErr.StatusCode != http.StatusBadRequest {
 		return false
 	}
-	if (apiErr.Type != "" && apiErr.Type != "invalid_request_error") || (apiErr.Code != "" && apiErr.Code != "invalid_request_error") {
+	if (apiErr.Type != "" && apiErr.Type != invalidRequestError) || (apiErr.Code != "" && apiErr.Code != invalidRequestError) {
 		return false
 	}
 	return contentExistsRiskMessage.MatchString(strings.TrimSpace(apiErr.Message))

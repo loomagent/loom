@@ -1,4 +1,4 @@
-package schema
+package schema_test
 
 import (
 	jsonv2 "encoding/json/v2"
@@ -6,11 +6,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/loomagent/loom/internal/schema"
 )
 
-func decodeSchema(t *testing.T, raw string) Schema {
+func decodeSchema(t *testing.T, raw string) schema.Schema {
 	t.Helper()
-	var s Schema
+	var s schema.Schema
 	if err := jsonv2.Unmarshal([]byte(raw), &s); err != nil {
 		t.Fatalf("decode %s: %v", raw, err)
 	}
@@ -20,6 +22,8 @@ func decodeSchema(t *testing.T, raw string) Schema {
 // A keyword outside the model must not decode. A silently dropped constraint
 // would validate as if it were absent, which is worse than refusing the schema.
 func TestUnmarshalRejectsUnknownKeyword(t *testing.T) {
+	t.Parallel()
+
 	for _, raw := range []string{
 		`{"$ref":"#/$defs/x"}`,
 		`{"$defs":{"x":{"type":"string"}}}`,
@@ -28,7 +32,7 @@ func TestUnmarshalRejectsUnknownKeyword(t *testing.T) {
 		`{"oneOf":[{"type":"string"}]}`,
 		`{"properties":{"x":{"patternProperties":{"a":{"type":"string"}}}}}`,
 	} {
-		var s Schema
+		var s schema.Schema
 		if err := jsonv2.Unmarshal([]byte(raw), &s); err == nil {
 			t.Errorf("decoded %s, want an unknown-keyword error", raw)
 		}
@@ -39,13 +43,15 @@ func TestUnmarshalRejectsUnknownKeyword(t *testing.T) {
 // additionalProperties, tuple items, a type union — are refused rather than
 // approximated.
 func TestUnmarshalRejectsUnsupportedShapes(t *testing.T) {
+	t.Parallel()
+
 	for _, raw := range []string{
 		`{"additionalProperties":{"type":"string"}}`,
 		`{"items":[{"type":"string"}]}`,
 		`{"type":["string","null"]}`,
 		`{"properties":"not-an-object"}`,
 	} {
-		var s Schema
+		var s schema.Schema
 		if err := jsonv2.Unmarshal([]byte(raw), &s); err == nil {
 			t.Errorf("decoded %s, want a type error", raw)
 		}
@@ -53,6 +59,8 @@ func TestUnmarshalRejectsUnsupportedShapes(t *testing.T) {
 }
 
 func TestUnmarshalDecodesModelledKeywords(t *testing.T) {
+	t.Parallel()
+
 	s := decodeSchema(t, `{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"$id": "https://example.test/s",
@@ -109,6 +117,8 @@ func TestUnmarshalDecodesModelledKeywords(t *testing.T) {
 // large integer keeps its exact digits. The field uses omitzero, not omitempty,
 // so a null const is still emitted.
 func TestConstIsRawJSON(t *testing.T) {
+	t.Parallel()
+
 	absent := decodeSchema(t, `{}`)
 	if absent.Const != nil {
 		t.Fatalf("absent const = %q", absent.Const)
@@ -133,21 +143,45 @@ func TestConstIsRawJSON(t *testing.T) {
 }
 
 func TestPropertyNames(t *testing.T) {
-	s := Schema{
+	t.Parallel()
+
+	s := schema.Schema{
 		PropertyOrder: []string{"second", "first"},
-		Properties: map[string]*Schema{
-			"first": {}, "second": {}, "third": {}, "alpha": {},
+		Properties: map[string]*schema.Schema{
+			"first": {ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, "second": {ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, "third": {ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, "alpha": {ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
 		},
+		ID:                   "",
+		Schema:               "",
+		Type:                 "",
+		Required:             nil,
+		AdditionalProperties: nil,
+		Items:                nil,
+		AllOf:                nil,
+		Enum:                 nil,
+		Const:                nil,
+		Format:               "",
+		Pattern:              "",
+		Minimum:              nil,
+		Maximum:              nil,
+		ExclusiveMinimum:     nil,
+		ExclusiveMaximum:     nil,
+		MinLength:            nil,
+		MaxLength:            nil,
+		MinItems:             nil,
+		MaxItems:             nil,
+		UniqueItems:          false,
+		Description:          "",
+		Examples:             nil,
 	}
 	if got, want := s.PropertyNames(), []string{"second", "first", "alpha", "third"}; !slices.Equal(got, want) {
 		t.Fatalf("PropertyNames() = %v, want %v", got, want)
 	}
 
-	var absent *Schema
+	var absent *schema.Schema
 	if absent.PropertyNames() != nil {
 		t.Fatalf("nil schema = %v", absent.PropertyNames())
 	}
-	if got := (&Schema{}).PropertyNames(); len(got) != 0 {
+	if got := (&schema.Schema{ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}).PropertyNames(); len(got) != 0 {
 		t.Fatalf("schema without properties = %v", got)
 	}
 }
@@ -155,6 +189,8 @@ func TestPropertyNames(t *testing.T) {
 // Everything the model carries survives a marshal/decode round-trip, so a schema
 // handed to a provider and the schema the engine validates are the same.
 func TestMarshalRoundTrip(t *testing.T) {
+	t.Parallel()
+
 	original := decodeSchema(t, `{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"type": "object",
@@ -169,9 +205,9 @@ func TestMarshalRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var round Schema
-	if err := jsonv2.Unmarshal(data, &round); err != nil {
-		t.Fatalf("decode %s: %v", data, err)
+	var round schema.Schema
+	if unmarshalErr := jsonv2.Unmarshal(data, &round); unmarshalErr != nil {
+		t.Fatalf("decode %s: %v", data, unmarshalErr)
 	}
 	if !reflect.DeepEqual(original, round) {
 		t.Fatalf("round-trip changed the schema:\n original = %+v\n round    = %+v", original, round)
@@ -182,6 +218,8 @@ func TestMarshalRoundTrip(t *testing.T) {
 // cannot: a property has one pattern, so the builder needs branches when an argument
 // declares two.
 func TestDecodesAllOf(t *testing.T) {
+	t.Parallel()
+
 	s := decodeSchema(t, `{"type":"string","pattern":"^a","allOf":[{"pattern":"\\S"},{"minLength":1}]}`)
 	if s.Pattern != "^a" || len(s.AllOf) != 2 {
 		t.Fatalf("schema = %+v", s)
@@ -198,7 +236,7 @@ func TestDecodesAllOf(t *testing.T) {
 func TestIntegerKeywordValuesMustBeWrittenAsIntegers(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{`{"minLength":2.0}`, `{"maxItems":1e2}`, `{"maxLength":0.0}`} {
-		var s Schema
+		var s schema.Schema
 		err := jsonv2.Unmarshal([]byte(raw), &s)
 		if err == nil {
 			t.Errorf("decoded %s, want the integer keyword value to be refused", raw)

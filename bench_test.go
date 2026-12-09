@@ -1,9 +1,11 @@
-package loom
+package loom_test
 
 import (
+	jsonv2 "encoding/json/v2"
 	"testing"
 
-	jsonv2 "encoding/json/v2"
+	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/internal/toolcontract"
 )
 
 // The contract decode and the handle reads sit on the path of every tool call, so their
@@ -11,12 +13,12 @@ import (
 // stay cheaper than the work it guards.
 
 func BenchmarkArgsContractDecode(b *testing.B) {
-	contract := MustArgsContract("web_search",
-		String("query").Required().MinLen(1).MaxLen(200).Desc("Query."),
-		Enum("type", "search", "news").Desc("Type."),
-		Date("date_from").Desc("Lower bound."),
-		Date("date_to").Desc("Upper bound."),
-		Uint("limit").Max(20).Desc("Limit."),
+	contract := loom.MustArgsContract("web_search",
+		loom.String("query").Required().MinLen(1).MaxLen(200).Desc("Query."),
+		loom.Enum("type", "search", "news").Desc("Type."),
+		loom.Date("date_from").Desc("Lower bound."),
+		loom.Date("date_to").Desc("Upper bound."),
+		loom.Uint("limit").Max(20).Desc("Limit."),
 	)
 	raw := `{"query":"golang generics","type":"search","date_from":"2026-08-17","date_to":"2026-08-18","limit":10}`
 	b.ReportAllocs()
@@ -28,9 +30,9 @@ func BenchmarkArgsContractDecode(b *testing.B) {
 }
 
 func BenchmarkArgRead(b *testing.B) {
-	query := String("query").Required().Desc("Query.")
-	limit := Uint("limit").Desc("Limit.")
-	contract := MustArgsContract("t", query, limit)
+	query := loom.String("query").Required().Desc("Query.")
+	limit := loom.Uint("limit").Desc("Limit.")
+	contract := loom.MustArgsContract("t", query, limit)
 	args, err := contract.Decode(`{"query":"golang generics","limit":10}`)
 	if err != nil {
 		b.Fatal(err)
@@ -47,21 +49,41 @@ func BenchmarkArgRead(b *testing.B) {
 // costs a caller pays: compiling, marshaling the value, and walking it. The middle one is
 // what a cache would remove; the last is the floor underneath it.
 
-func benchSchema() *Schema {
+func benchSchema() *loom.Schema {
 	minimum, maximum := 0.0, 20.0
 	minLength, maxLength, minItems := 1, 200, 1
 	strict := false
-	return &Schema{
+	return &loom.Schema{
 		Type: "object",
-		Properties: map[string]*Schema{
-			"query": {Type: "string", MinLength: &minLength, MaxLength: &maxLength, Pattern: notBlankPattern},
-			"mode":  {Type: "string", Enum: []any{"fast", "slow"}},
-			"day":   {Type: "string", Format: "date", Pattern: formatPatterns["date"]},
-			"limit": {Type: "integer", Minimum: &minimum, Maximum: &maximum},
-			"tags":  {Type: "array", Items: &Schema{Type: "string"}, MinItems: &minItems, UniqueItems: true},
+		Properties: map[string]*loom.Schema{
+			"query": {Type: "string", MinLength: &minLength, MaxLength: &maxLength, Pattern: notBlankPattern, ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
+			"mode":  {Type: "string", Enum: []any{"fast", "slow"}, ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
+			"day":   {Type: "string", Format: "date", Pattern: formatPattern("date"), ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
+			"limit": {Type: "integer", Minimum: &minimum, Maximum: &maximum, ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
+			"tags":  {Type: "array", Items: &loom.Schema{Type: "string", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, MinItems: &minItems, UniqueItems: true, ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MaxItems: nil, Description: "", Examples: nil},
 		},
 		Required:             []string{"query"},
 		AdditionalProperties: &strict,
+		ID:                   "",
+		Schema:               "",
+		PropertyOrder:        nil,
+		Items:                nil,
+		AllOf:                nil,
+		Enum:                 nil,
+		Const:                nil,
+		Format:               "",
+		Pattern:              "",
+		Minimum:              nil,
+		Maximum:              nil,
+		ExclusiveMinimum:     nil,
+		ExclusiveMaximum:     nil,
+		MinLength:            nil,
+		MaxLength:            nil,
+		MinItems:             nil,
+		MaxItems:             nil,
+		UniqueItems:          false,
+		Description:          "",
+		Examples:             nil,
 	}
 }
 
@@ -79,7 +101,7 @@ func BenchmarkValidateSchema(b *testing.B) {
 	schema := benchSchema()
 	b.ReportAllocs()
 	for b.Loop() {
-		if err := ValidateSchema(schema, benchValue()); err != nil {
+		if err := loom.ValidateSchema(schema, benchValue()); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -89,14 +111,14 @@ func BenchmarkCompileValidationSchema(b *testing.B) {
 	schema := benchSchema()
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := compileValidationSchema(schema); err != nil {
+		if _, err := toolcontract.Compile(schema); err != nil {
 			b.Fatal(err)
 		}
 	}
 }
 
 func BenchmarkValidatorValidate(b *testing.B) {
-	validator, err := compileValidationSchema(benchSchema())
+	validator, err := toolcontract.Compile(benchSchema())
 	if err != nil {
 		b.Fatal(err)
 	}

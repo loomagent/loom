@@ -25,7 +25,7 @@ const (
 )
 
 // WebReader fetches and normalizes one web document.
-type WebReader interface {
+type WebReader interface { //nolint:revive // exported API name; renaming would break importers
 	Read(ctx context.Context, request ReadRequest) (Document, error)
 }
 
@@ -78,22 +78,27 @@ func NewReaderTool(reader WebReader, options ReaderToolOptions) (loom.Tool, erro
 		return nil, err
 	}
 	return loom.NewArgsTool(contract, description, func(ctx context.Context, args loom.Args) (string, error) {
-		rawURL := strings.TrimSpace(urlArg.Get(args))
-		parsed, err := url.ParseRequestURI(rawURL)
-		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return "", fmt.Errorf("web reader: absolute HTTP(S) URL is required")
-		}
-		document, err := reader.Read(ctx, ReadRequest{URL: rawURL})
-		if err != nil {
-			return "", fmt.Errorf("web reader: %w", err)
-		}
-		if document.URL == "" {
-			document.URL = rawURL
-		}
-		data, err := jsonv2.Marshal(document)
-		if err != nil {
-			return "", fmt.Errorf("web reader: marshal document: %w", err)
-		}
-		return string(data), nil
+		return read(ctx, reader, strings.TrimSpace(urlArg.Get(args)))
 	}, loom.WithBillable()), nil
+}
+
+// read checks that rawURL is an absolute HTTP(S) URL, reads it and encodes the
+// document as the tool output.
+func read(ctx context.Context, reader WebReader, rawURL string) (string, error) {
+	parsed, parseRequestURIErr := url.ParseRequestURI(rawURL)
+	if parseRequestURIErr != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", fmt.Errorf("web reader: absolute HTTP(S) URL is required")
+	}
+	document, parseRequestURIErr := reader.Read(ctx, ReadRequest{URL: rawURL})
+	if parseRequestURIErr != nil {
+		return "", fmt.Errorf("web reader: %w", parseRequestURIErr)
+	}
+	if document.URL == "" {
+		document.URL = rawURL
+	}
+	data, parseRequestURIErr := jsonv2.Marshal(document)
+	if parseRequestURIErr != nil {
+		return "", fmt.Errorf("web reader: marshal document: %w", parseRequestURIErr)
+	}
+	return string(data), nil
 }

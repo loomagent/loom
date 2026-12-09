@@ -1,7 +1,6 @@
-package serper
+package serper_test
 
 import (
-	"context"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -10,21 +9,24 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loomagent/loom/providers/serper"
 	"github.com/loomagent/loom/tools/web"
 )
 
 // testClient points a client at an in-memory test server. The API key is a placeholder:
 // the fake server checks the header it receives, not the value.
-func testClient(t *testing.T, handler http.HandlerFunc) *Client {
+func testClient(t *testing.T, handler http.HandlerFunc) *serper.Client {
 	t.Helper()
 	server := httptest.NewTestServer(t, handler)
-	return New("secret", WithEndpoint(server.URL), WithHTTPClient(server.Client()))
+	return serper.New("secret", serper.WithEndpoint(server.URL), serper.WithHTTPClient(server.Client()))
 }
 
 func TestSearchMapsResults(t *testing.T) {
+	t.Parallel()
+
 	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-API-KEY") != "secret" {
-			t.Errorf("API key header = %q", r.Header.Get("X-API-KEY"))
+		if r.Header.Get("X-Api-Key") != "secret" {
+			t.Errorf("API key header = %q", r.Header.Get("X-Api-Key"))
 		}
 		var request map[string]any
 		if err := jsonv2.UnmarshalDecode(jsontext.NewDecoder(r.Body), &request); err != nil {
@@ -39,7 +41,7 @@ func TestSearchMapsResults(t *testing.T) {
 		]}`))
 	})
 
-	response, err := client.Search(context.Background(), web.SearchRequest{Query: "  loom agents  ", Limit: 3})
+	response, err := client.Search(t.Context(), web.SearchRequest{Query: "  loom agents  ", Limit: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +66,9 @@ func TestSearchMapsResults(t *testing.T) {
 }
 
 func TestSearchRejectsABlankQuery(t *testing.T) {
-	_, err := New("secret").Search(context.Background(), web.SearchRequest{Query: "   "})
+	t.Parallel()
+
+	_, err := serper.New("secret").Search(t.Context(), web.SearchRequest{Query: "   ", Limit: 0})
 	if err == nil || !strings.Contains(err.Error(), "query is required") {
 		t.Fatalf("error = %v", err)
 	}
@@ -72,13 +76,15 @@ func TestSearchRejectsABlankQuery(t *testing.T) {
 
 // The body of a failed response reaches the caller, so a long one is bounded first.
 func TestSearchReportsHTTPError(t *testing.T) {
+	t.Parallel()
+
 	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(strings.Repeat("b", 501)))
 	})
 
-	_, err := client.Search(context.Background(), web.SearchRequest{Query: "x"})
-	var httpErr HTTPError
+	_, err := client.Search(t.Context(), web.SearchRequest{Query: "x", Limit: 0})
+	var httpErr serper.HTTPError
 	if !errors.As(err, &httpErr) {
 		t.Fatalf("error = %T %v", err, err)
 	}
@@ -97,30 +103,36 @@ func TestSearchReportsHTTPError(t *testing.T) {
 // Serper answers with a 200 and a message when it refuses a query, so the message is the
 // only signal that the search failed.
 func TestSearchReportsAnAPIMessage(t *testing.T) {
+	t.Parallel()
+
 	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"message":"Query is too short","organic":[]}`))
 	})
-	_, err := client.Search(context.Background(), web.SearchRequest{Query: "x"})
+	_, err := client.Search(t.Context(), web.SearchRequest{Query: "x", Limit: 0})
 	if err == nil || !strings.Contains(err.Error(), "Query is too short") {
 		t.Fatalf("error = %v", err)
 	}
 }
 
 func TestSearchReportsUndecodableResponse(t *testing.T) {
+	t.Parallel()
+
 	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("not json"))
 	})
-	_, err := client.Search(context.Background(), web.SearchRequest{Query: "x"})
+	_, err := client.Search(t.Context(), web.SearchRequest{Query: "x", Limit: 0})
 	if err == nil || !strings.Contains(err.Error(), "decode response") {
 		t.Fatalf("error = %v", err)
 	}
 }
 
 func TestSearchReportsTransportFailure(t *testing.T) {
-	client := New("secret", WithHTTPClient(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	t.Parallel()
+
+	client := serper.New("secret", serper.WithHTTPClient(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("dial failed")
 	})}))
-	_, err := client.Search(context.Background(), web.SearchRequest{Query: "x"})
+	_, err := client.Search(t.Context(), web.SearchRequest{Query: "x", Limit: 0})
 	if err == nil || !strings.Contains(err.Error(), "dial failed") {
 		t.Fatalf("error = %v", err)
 	}
@@ -129,9 +141,20 @@ func TestSearchReportsTransportFailure(t *testing.T) {
 // A nil option and a nil client are both no-ops, so a caller can pass a client it did not
 // manage to build without losing the defaults.
 func TestNewKeepsDefaultsForNilOptions(t *testing.T) {
-	client := New("secret", nil, WithHTTPClient(nil), WithEndpoint("   "))
-	if client.http == nil || client.endpoint != defaultEndpoint {
-		t.Fatalf("client = %+v", client)
+	t.Parallel()
+
+	var requested string
+	recording := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requested = request.URL.String()
+		return nil, errors.New("stop here")
+	})}
+	client := serper.New("secret", serper.WithHTTPClient(recording), nil, serper.WithHTTPClient(nil), serper.WithEndpoint("   "))
+	if _, err := client.Search(t.Context(), web.SearchRequest{Query: "x", Limit: 0}); err == nil {
+		t.Fatal("Search succeeded through a transport that always fails")
+	}
+	// The nil client left the earlier one in place, and the blank endpoint left the default.
+	if requested != "https://google.serper.dev/search" {
+		t.Fatalf("requested %q", requested)
 	}
 }
 
@@ -141,13 +164,17 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 
 // A body shorter than the limit is reported as it arrived.
 func TestHTTPErrorKeepsAShortBody(t *testing.T) {
-	message := HTTPError{StatusCode: http.StatusForbidden, Body: "forbidden"}.Error()
+	t.Parallel()
+
+	message := serper.HTTPError{StatusCode: http.StatusForbidden, Body: "forbidden"}.Error()
 	if message != "serper: HTTP 403: forbidden" {
 		t.Fatalf("message = %q", message)
 	}
 }
 
 func TestSearchOmitsZeroLimit(t *testing.T) {
+	t.Parallel()
+
 	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		var request map[string]any
 		if err := jsonv2.UnmarshalDecode(jsontext.NewDecoder(r.Body), &request); err != nil {
@@ -159,7 +186,7 @@ func TestSearchOmitsZeroLimit(t *testing.T) {
 		_, _ = w.Write([]byte(`{"organic":[{"title":"Loom","link":"https://example.com","snippet":"Agent runtime"}]}`))
 	})
 
-	if _, err := client.Search(t.Context(), web.SearchRequest{Query: "loom agents"}); err != nil {
+	if _, err := client.Search(t.Context(), web.SearchRequest{Query: "loom agents", Limit: 0}); err != nil {
 		t.Fatal(err)
 	}
 }

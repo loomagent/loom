@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/loomagent/loom"
-	"github.com/loomagent/loom/providers/internal/openaicompat"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/packages/ssestream"
+
+	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/providers/internal/openaicompat"
 )
 
 // APIError separates the wire HTTP status from the error body's status. Once
@@ -44,7 +45,7 @@ func (e *APIError) Is(target error) bool {
 
 func checkFinish(reason string) error {
 	if reason == "error" {
-		return &APIError{StatusCode: http.StatusOK, Code: http.StatusBadGateway, ErrorType: "unmapped", Message: "inference ended with finish_reason=error"}
+		return &APIError{StatusCode: http.StatusOK, Code: http.StatusBadGateway, ErrorType: "unmapped", Message: "inference ended with finish_reason=error", ProviderCode: "", RequestID: "", Header: nil, Cause: nil, moderation: false, raw: nil}
 	}
 	return nil
 }
@@ -63,7 +64,7 @@ func normalizeError(err error) error {
 		}
 		if sdk.Response != nil {
 			out.Header = sdk.Response.Header.Clone()
-			out.RequestID = out.Header.Get("X-Generation-ID")
+			out.RequestID = out.Header.Get("X-Generation-Id")
 			if out.RequestID == "" {
 				out.RequestID = out.Header.Get("X-Request-ID")
 			}
@@ -71,19 +72,29 @@ func normalizeError(err error) error {
 		return out
 	}
 	if raw := openaicompat.StreamErrorBody(err); len(raw) > 0 {
-		if out := decodeAPIError(raw, http.StatusOK, err); out != nil {
-			if event, ok := errors.AsType[*ssestream.StreamError](err); ok {
-				var envelope struct {
-					ID string `json:"id"`
-				}
-				if jsonv2.Unmarshal(event.Event.Data, &envelope) == nil {
-					out.RequestID = envelope.ID
-				}
-			}
+		if out := decodeStreamAPIError(raw, err); out != nil {
 			return out
 		}
 	}
 	return err
+}
+
+// decodeStreamAPIError decodes an error body that arrived inside a stream,
+// taking the request ID from the event envelope.
+func decodeStreamAPIError(raw []byte, err error) *APIError {
+	out := decodeAPIError(raw, http.StatusOK, err)
+	if out == nil {
+		return nil
+	}
+	if event, ok := errors.AsType[*ssestream.StreamError](err); ok {
+		var envelope struct {
+			ID string `json:"id"`
+		}
+		if jsonv2.Unmarshal(event.Event.Data, &envelope) == nil {
+			out.RequestID = envelope.ID
+		}
+	}
+	return out
 }
 
 func decodeAPIError(raw []byte, status int, cause error) *APIError {
@@ -100,7 +111,7 @@ func decodeAPIError(raw []byte, status int, cause error) *APIError {
 		} `json:"metadata"`
 	}
 	if jsonv2.Unmarshal(raw, &body) != nil || body.Code < 400 || body.Code > 599 {
-		return nil
+		return nil //nolint:nilerr // a body that does not decode as an error envelope is not an API error
 	}
 	meta := body.Metadata
 	// A numeric 403 alone is ambiguous (permissions, budget, guardrails).
@@ -114,7 +125,7 @@ func decodeAPIError(raw []byte, status int, cause error) *APIError {
 			risk = len(meta.Reasons) > 0 && meta.FlaggedInput != "" && meta.ProviderName != "" && meta.ModelSlug != ""
 		}
 	}
-	return &APIError{StatusCode: status, Code: body.Code, ErrorType: meta.ErrorType, ProviderCode: meta.ProviderCode, Message: body.Message, Cause: cause, moderation: risk, raw: append(jsontext.Value(nil), raw...)}
+	return &APIError{StatusCode: status, Code: body.Code, ErrorType: meta.ErrorType, ProviderCode: meta.ProviderCode, Message: body.Message, Cause: cause, moderation: risk, raw: append(jsontext.Value(nil), raw...), RequestID: "", Header: nil}
 }
 
 // completionError covers top-level HTTP-200 errors and choice-local failures
@@ -131,7 +142,7 @@ func completionError(out *openai.ChatCompletion) error {
 		} `json:"choices"`
 	}
 	if jsonv2.Unmarshal([]byte(out.RawJSON()), &body) != nil {
-		return nil
+		return nil //nolint:nilerr // a completion whose raw JSON does not decode carries no error to report
 	}
 	decode := func(raw jsontext.Value) error {
 		if len(raw) == 0 || string(raw) == "null" {

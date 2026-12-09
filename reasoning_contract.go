@@ -9,7 +9,7 @@ import (
 // ValidateModelReasoningCapabilities validates the caller's exact declaration.
 // There is no built-in model catalogue or alias conversion. Administrators own
 // the accuracy of their declarations; providers transmit their values unchanged.
-func ValidateModelReasoningCapabilities(provider, model string, caps ModelCapabilities) error {
+func ValidateModelReasoningCapabilities(provider, model string, caps ModelCapabilities) error { //nolint:revive // exported signature: the provider parameter stays named for callers
 	if caps.reasoningProbe {
 		return nil
 	}
@@ -18,7 +18,7 @@ func ValidateModelReasoningCapabilities(provider, model string, caps ModelCapabi
 	default:
 		return fmt.Errorf("loom: unknown reasoning capability %q", caps.Reasoning)
 	}
-	seen := map[ReasoningEffort]bool{}
+	seen := make(map[ReasoningEffort]bool)
 	for _, effort := range caps.ReasoningEfforts {
 		if !ValidReasoningEffort(effort) {
 			return fmt.Errorf("loom: invalid declared reasoning effort %q", effort)
@@ -63,7 +63,7 @@ func ResolveModelReasoning(provider, model string, caps ModelCapabilities, r Rea
 // Keep these models isolated from business configuration. In particular, accepted
 // alias requests do not establish independent native efforts.
 func ReasoningProbeCapabilities(omitParameters bool) ModelCapabilities {
-	c := ModelCapabilities{reasoningProbe: true}
+	c := ModelCapabilities{reasoningProbe: true, StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
 	if omitParameters {
 		c.Reasoning = ReasoningSupportNone
 	}
@@ -89,7 +89,7 @@ func LocalRequestError(err error) error {
 
 // SplitModelName splits ChatModel.Name at its provider boundary; model IDs may
 // contain further slashes (for example openrouter/openai/gpt-5).
-func SplitModelName(name string) (provider, model string) {
+func SplitModelName(name string) (provider, model string) { //nolint:nonamedreturns // the result names document the exported signature
 	provider, model, _ = strings.Cut(name, "/")
-	return
+	return provider, model
 }

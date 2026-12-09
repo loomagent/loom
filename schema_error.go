@@ -43,7 +43,7 @@ type ToolArgumentIssue struct {
 
 // ToolArgumentError is the normalized error returned for invalid tool input.
 // Err retains the original parser, JSON Schema, or validator error for logs and
-// errors.Is/errors.As. ExpectedArguments describes the accepted shape without
+// [errors.Is]/errors.As. ExpectedArguments describes the accepted shape without
 // looking like callable JSON. ExampleArguments is present only when declared
 // examples form a complete, validated call.
 type ToolArgumentError struct {
@@ -103,7 +103,7 @@ func (e *ToolArgumentError) Error() string {
 func summarizeUnknownFieldIssues(issues []ToolArgumentIssue) []ToolArgumentIssue {
 	unknown := 0
 	for _, issue := range issues {
-		if issue.Rule == "unknown" {
+		if issue.Rule == ruleUnknown {
 			unknown++
 		}
 	}
@@ -113,7 +113,7 @@ func summarizeUnknownFieldIssues(issues []ToolArgumentIssue) []ToolArgumentIssue
 	out := make([]ToolArgumentIssue, 0, len(issues)-unknown+1)
 	names := make([]string, 0, unknown)
 	for _, issue := range issues {
-		if issue.Rule != "unknown" {
+		if issue.Rule != ruleUnknown {
 			out = append(out, issue)
 			continue
 		}
@@ -125,7 +125,7 @@ func summarizeUnknownFieldIssues(issues []ToolArgumentIssue) []ToolArgumentIssue
 	if len(names) > 0 {
 		message = "these fields are not accepted: " + strings.Join(names, ", ")
 	}
-	return append(out, ToolArgumentIssue{Rule: "unknown", Message: message})
+	return append(out, ToolArgumentIssue{Rule: ruleUnknown, Message: message, Field: "", Code: ""})
 }
 
 // clampIssues bounds diagnostics built from model-supplied input, so neither
@@ -160,7 +160,7 @@ func newJSONToolArgumentError(tool string, guidance argumentGuidance, err error)
 	return &ToolArgumentError{
 		Tool:              tool,
 		Kind:              ToolArgumentErrorMalformedJSON,
-		Issues:            []ToolArgumentIssue{{Rule: "json", Message: message}},
+		Issues:            []ToolArgumentIssue{{Rule: "json", Message: message, Field: "", Code: ""}},
 		ExpectedArguments: guidance.expected,
 		ExampleArguments:  guidance.example,
 		Err:               err,
@@ -194,12 +194,15 @@ func collectValidationIssues(violations []toolcontract.Violation, issues *[]Tool
 	}
 }
 
+// ruleUnknown is the rule of an issue the validator could not attribute to a keyword.
+const ruleUnknown = "unknown"
+
 func validationIssue(field string, violation toolcontract.Violation) ToolArgumentIssue {
 	label := quoteField(field)
 	rule := violation.Keyword
 	code := violation.Code
 	params := violation.Params
-	message := ""
+	var message string
 	switch code {
 	case "missing_required_property":
 		property := strings.Trim(fmt.Sprint(params["property"]), "'")
@@ -208,7 +211,7 @@ func validationIssue(field string, violation toolcontract.Violation) ToolArgumen
 	case "additional_property_mismatch":
 		property := strings.Trim(fmt.Sprint(params["property"]), "'")
 		field = joinField(field, property)
-		rule = "unknown"
+		rule = ruleUnknown
 		message = quoteField(field) + " is not an accepted field"
 	case "value_above_maximum":
 		message = label + " must be at most " + fmt.Sprint(params["maximum"])
@@ -248,7 +251,7 @@ func validationIssue(field string, violation toolcontract.Violation) ToolArgumen
 func patternValidationMessage(label, pattern string) string {
 	switch {
 	case formatOfProjectedPattern(pattern) != "":
-		return label + " must be " + formatProse[formatOfProjectedPattern(pattern)]
+		return label + " must be " + formatProse(formatOfProjectedPattern(pattern))
 	case pattern == notBlankPattern:
 		return label + " must not be blank"
 	case strings.HasPrefix(pattern, "^") && isLiteralPattern(strings.TrimPrefix(pattern, "^")):
@@ -269,7 +272,8 @@ func isFormatProjection(schema *Schema) bool {
 	if schema.Format == "" || schema.Pattern == "" {
 		return false
 	}
-	return formatPatterns[schema.Format] == schema.Pattern
+	projected, ok := formatPattern(schema.Format)
+	return ok && projected == schema.Pattern
 }
 
 // formatOfProjectedPattern names the format a pattern is the shape check for. A violation
@@ -277,12 +281,18 @@ func isFormatProjection(schema *Schema) bool {
 // the author asked for instead of the regular expression the contract derived. An author
 // who writes the same pattern by hand gets the same answer.
 func formatOfProjectedPattern(pattern string) string {
-	for format, projected := range formatPatterns {
-		if projected == pattern {
-			return format
-		}
+	switch pattern {
+	case datePattern:
+		return formatDate
+	case timePattern:
+		return formatTime
+	case dateTimePattern:
+		return formatDateTime
+	case uuidPattern:
+		return formatUUID
+	default:
+		return ""
 	}
-	return ""
 }
 
 // schemaPatterns lists the patterns a model has to satisfy, in the order the builder
@@ -303,11 +313,19 @@ func schemaPatterns(schema *Schema) []string {
 
 // formatProse describes a format the way a model can act on it. It covers the formats
 // whose pattern the validator enforces; a format without prose still gets its pattern.
-var formatProse = map[string]string{
-	"date":      "a date (YYYY-MM-DD)",
-	"time":      "a time (HH:MM:SS, with an optional fractional part and timezone)",
-	"date-time": "an RFC 3339 timestamp",
-	"uuid":      "a UUID",
+func formatProse(format string) string {
+	switch format {
+	case formatDate:
+		return "a date (YYYY-MM-DD)"
+	case formatTime:
+		return "a time (HH:MM:SS, with an optional fractional part and timezone)"
+	case formatDateTime:
+		return "an RFC 3339 timestamp"
+	case formatUUID:
+		return "a UUID"
+	default:
+		return ""
+	}
 }
 
 func isLiteralPattern(pattern string) bool {
@@ -347,7 +365,7 @@ func issueRank(rule string) int {
 		return 0
 	case "type":
 		return 1
-	case "unknown":
+	case ruleUnknown:
 		// Stray fields are the least actionable: the fix is to drop them, and
 		// they are summarized as a group when rendered.
 		return 3
@@ -414,6 +432,31 @@ func appendSchemaConstraintParts(parts []string, schema *Schema) []string {
 	if schema.Format != "" {
 		parts = append(parts, "format "+schema.Format)
 	}
+	parts = appendNumberRangeParts(parts, schema)
+	if schema.MinLength != nil {
+		parts = append(parts, "min length "+strconv.Itoa(*schema.MinLength))
+	}
+	if schema.MaxLength != nil {
+		parts = append(parts, "max length "+strconv.Itoa(*schema.MaxLength))
+	}
+	if len(schemaPatterns(schema)) > 0 {
+		for _, pattern := range schemaPatterns(schema) {
+			parts = append(parts, patternConstraintPart(pattern))
+		}
+	}
+	if schema.MinItems != nil {
+		parts = append(parts, "min items "+strconv.Itoa(*schema.MinItems))
+	}
+	if schema.MaxItems != nil {
+		parts = append(parts, "max items "+strconv.Itoa(*schema.MaxItems))
+	}
+	if schema.UniqueItems {
+		parts = append(parts, "unique items")
+	}
+	return parts
+}
+
+func appendNumberRangeParts(parts []string, schema *Schema) []string {
 	if schema.Minimum != nil || schema.Maximum != nil {
 		switch {
 		case schema.Minimum != nil && schema.Maximum != nil:
@@ -430,36 +473,17 @@ func appendSchemaConstraintParts(parts []string, schema *Schema) []string {
 	if schema.ExclusiveMaximum != nil {
 		parts = append(parts, "<"+formatNumber(*schema.ExclusiveMaximum))
 	}
-	if schema.MinLength != nil {
-		parts = append(parts, "min length "+strconv.Itoa(*schema.MinLength))
-	}
-	if schema.MaxLength != nil {
-		parts = append(parts, "max length "+strconv.Itoa(*schema.MaxLength))
-	}
-	if len(schemaPatterns(schema)) > 0 {
-		for _, pattern := range schemaPatterns(schema) {
-			switch {
-			case pattern == notBlankPattern:
-				parts = append(parts, "non-blank")
-			default:
-				if literal, kind, ok := literalPatternConstraint(pattern); ok {
-					parts = append(parts, kind+" "+strconv.Quote(literal))
-				} else {
-					parts = append(parts, "pattern "+strconv.Quote(pattern))
-				}
-			}
-		}
-	}
-	if schema.MinItems != nil {
-		parts = append(parts, "min items "+strconv.Itoa(*schema.MinItems))
-	}
-	if schema.MaxItems != nil {
-		parts = append(parts, "max items "+strconv.Itoa(*schema.MaxItems))
-	}
-	if schema.UniqueItems {
-		parts = append(parts, "unique items")
-	}
 	return parts
+}
+
+func patternConstraintPart(pattern string) string {
+	if pattern == notBlankPattern {
+		return "non-blank"
+	}
+	if literal, kind, ok := literalPatternConstraint(pattern); ok {
+		return kind + " " + strconv.Quote(literal)
+	}
+	return "pattern " + strconv.Quote(pattern)
 }
 
 func schemaTypeName(schema *Schema) string {
@@ -484,8 +508,8 @@ func compactJSON(value any) string {
 // literalPatternConstraint reports whether pattern is a plain literal in one of
 // the three shapes a model reads well, so the summary can say "starts with"
 // rather than show a regular expression.
-func literalPatternConstraint(pattern string) (literal, kind string, ok bool) {
-	kind = "contains"
+func literalPatternConstraint(pattern string) (string, string, bool) {
+	kind := "contains"
 	if strings.HasPrefix(pattern, "^") {
 		kind = "starts with"
 		pattern = strings.TrimPrefix(pattern, "^")
@@ -497,7 +521,7 @@ func literalPatternConstraint(pattern string) (literal, kind string, ok bool) {
 		kind = "ends with"
 		pattern = strings.TrimSuffix(pattern, "$")
 	}
-	literal = unquoteRegexpLiteral(pattern)
+	literal := unquoteRegexpLiteral(pattern)
 	return literal, kind, regexp.QuoteMeta(literal) == pattern
 }
 

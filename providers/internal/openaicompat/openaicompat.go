@@ -53,6 +53,7 @@ func Tools(tools []*loom.ToolInfo) ([]openai.ChatCompletionToolUnionParam, error
 			Name:        t.Name,
 			Description: param.NewOpt(t.Description),
 			Parameters:  params,
+			Strict:      param.Opt[bool]{Value: false},
 		}))
 	}
 	return out, nil
@@ -66,11 +67,11 @@ func ToolChoice(tc *loom.ToolChoice) openai.ChatCompletionToolChoiceOptionUnionP
 	}
 	switch tc.Mode {
 	case loom.ToolChoiceAuto:
-		return openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: param.NewOpt("auto")}
+		return openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: param.NewOpt("auto"), OfAllowedTools: nil, OfFunctionToolChoice: nil, OfCustomToolChoice: nil}
 	case loom.ToolChoiceNone:
-		return openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: param.NewOpt("none")}
+		return openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: param.NewOpt("none"), OfAllowedTools: nil, OfFunctionToolChoice: nil, OfCustomToolChoice: nil}
 	case loom.ToolChoiceRequired:
-		return openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: param.NewOpt("required")}
+		return openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: param.NewOpt("required"), OfAllowedTools: nil, OfFunctionToolChoice: nil, OfCustomToolChoice: nil}
 	case loom.ToolChoiceSpecific:
 		return openai.ToolChoiceOptionFunctionToolChoice(openai.ChatCompletionNamedToolChoiceFunctionParam{Name: tc.Name})
 	default:
@@ -123,9 +124,12 @@ func Usage(u *openai.CompletionUsage) loom.Usage {
 		return loom.Usage{}
 	}
 	out := loom.Usage{
-		PromptTokens:     uint64(max(u.PromptTokens, 0)),
-		CompletionTokens: uint64(max(u.CompletionTokens, 0)),
-		TotalTokens:      uint64(max(u.TotalTokens, 0)),
+		PromptTokens:         uint64(max(u.PromptTokens, 0)),
+		CompletionTokens:     uint64(max(u.CompletionTokens, 0)),
+		TotalTokens:          uint64(max(u.TotalTokens, 0)),
+		CachedTokens:         0,
+		ReasoningTokens:      0,
+		ReasoningTokensKnown: false,
 	}
 	if u.JSON.PromptTokensDetails.Valid() {
 		out.CachedTokens = uint64(max(u.PromptTokensDetails.CachedTokens, 0))
@@ -282,7 +286,7 @@ type Stream struct {
 
 // Stream wraps source as a Loom stream.
 func (p Provider) Stream(source StreamSource) *Stream {
-	return &Stream{source: source, provider: p}
+	return &Stream{source: source, provider: p, closed: false, finished: false}
 }
 
 // Recv returns the next chunk.
@@ -305,30 +309,39 @@ func (s *Stream) Recv() (*loom.Chunk, error) {
 	}
 	raw := s.source.Current()
 
-	chunk := &loom.Chunk{Model: raw.Model}
+	chunk := &loom.Chunk{Model: raw.Model, ContentDelta: "", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil}
 	if raw.JSON.Usage.Valid() {
 		usage := Usage(&raw.Usage)
 		chunk.Usage = &usage
 	}
 	// The trailing usage-only frame has choices=[]; an ordinary frame's first delta is taken.
 	if len(raw.Choices) > 0 {
-		choice := raw.Choices[0]
-		chunk.ContentDelta = choice.Delta.Content
-		chunk.ReasoningContentDelta = s.provider.reasoning()(choice.Delta.JSON.ExtraFields)
-		chunk.ReasoningDetails = detailsField(choice.Delta.JSON.ExtraFields, s.provider.ReasoningDetailsField)
-		chunk.ToolCallDeltas = ToolCallDeltas(choice.Delta.ToolCalls)
-		if choice.FinishReason != "" {
-			if s.provider.CheckFinish != nil {
-				if err := s.provider.CheckFinish(choice.FinishReason); err != nil {
-					_ = s.Close()
-					return nil, err
-				}
-			}
-			s.finished = true
-			chunk.FinishReason = s.provider.FinishReason(choice.FinishReason)
+		if err := s.applyChoice(chunk, raw.Choices[0]); err != nil {
+			return nil, err
 		}
 	}
 	return chunk, nil
+}
+
+// applyChoice copies one choice's delta into chunk and records its finish
+// reason. A finish reason the provider rejects closes the stream.
+func (s *Stream) applyChoice(chunk *loom.Chunk, choice openai.ChatCompletionChunkChoice) error {
+	chunk.ContentDelta = choice.Delta.Content
+	chunk.ReasoningContentDelta = s.provider.reasoning()(choice.Delta.JSON.ExtraFields)
+	chunk.ReasoningDetails = detailsField(choice.Delta.JSON.ExtraFields, s.provider.ReasoningDetailsField)
+	chunk.ToolCallDeltas = ToolCallDeltas(choice.Delta.ToolCalls)
+	if choice.FinishReason == "" {
+		return nil
+	}
+	if s.provider.CheckFinish != nil {
+		if err := s.provider.CheckFinish(choice.FinishReason); err != nil {
+			_ = s.Close()
+			return err
+		}
+	}
+	s.finished = true
+	chunk.FinishReason = s.provider.FinishReason(choice.FinishReason)
+	return nil
 }
 
 // Close closes the source once. A second call does nothing.
@@ -364,27 +377,7 @@ func (p Provider) Messages(msgs []loom.Message) ([]openai.ChatCompletionMessageP
 		case loom.RoleSystem:
 			gm = openai.SystemMessage(loom.TextOf(m.Parts))
 		case loom.RoleAssistant:
-			gm = openai.AssistantMessage(loom.TextOf(m.Parts))
-			extra := map[string]any{}
-			if m.ReasoningContent != "" && p.ReasoningField != "" {
-				extra[p.ReasoningField] = m.ReasoningContent
-			}
-			// The structured form goes back verbatim, and a provider that does not carry one
-			// never sees the field.
-			if len(m.ReasoningDetails) > 0 && p.ReasoningDetailsField != "" {
-				extra[p.ReasoningDetailsField] = m.ReasoningDetails
-			}
-			if len(extra) > 0 {
-				gm.OfAssistant.SetExtraFields(extra)
-			}
-			if m.Name != "" {
-				gm.OfAssistant.Name = param.NewOpt(m.Name)
-			}
-			for _, tc := range m.ToolCalls {
-				gm.OfAssistant.ToolCalls = append(gm.OfAssistant.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
-					OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{ID: tc.ID, Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{Name: tc.Name, Arguments: tc.Arguments}},
-				})
-			}
+			gm = p.assistantMessage(m)
 		case loom.RoleTool:
 			gm = openai.ToolMessage(loom.TextOf(m.Parts), m.ToolCallID)
 		case loom.RoleUser:
@@ -398,6 +391,34 @@ func (p Provider) Messages(msgs []loom.Message) ([]openai.ChatCompletionMessageP
 		out = append(out, gm)
 	}
 	return out, nil
+}
+
+// assistantMessage translates one assistant turn, with its reasoning in the
+// fields this provider names and its tool calls.
+func (p Provider) assistantMessage(m loom.Message) openai.ChatCompletionMessageParamUnion {
+	gm := openai.AssistantMessage(loom.TextOf(m.Parts))
+	extra := map[string]any{}
+	if m.ReasoningContent != "" && p.ReasoningField != "" {
+		extra[p.ReasoningField] = m.ReasoningContent
+	}
+	// The structured form goes back verbatim, and a provider that does not carry one
+	// never sees the field.
+	if len(m.ReasoningDetails) > 0 && p.ReasoningDetailsField != "" {
+		extra[p.ReasoningDetailsField] = m.ReasoningDetails
+	}
+	if len(extra) > 0 {
+		gm.OfAssistant.SetExtraFields(extra)
+	}
+	if m.Name != "" {
+		gm.OfAssistant.Name = param.NewOpt(m.Name)
+	}
+	for _, tc := range m.ToolCalls {
+		gm.OfAssistant.ToolCalls = append(gm.OfAssistant.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
+			OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{ID: tc.ID, Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{Name: tc.Name, Arguments: tc.Arguments}, Type: ""},
+			OfCustom:   nil,
+		})
+	}
+	return gm
 }
 
 // userMessage translates one user message. It stays the plain string form while the
@@ -420,7 +441,7 @@ func userMessageOfParts(parts []loom.ContentPart) (openai.ChatCompletionMessageP
 		case loom.ContentText:
 			content = append(content, openai.TextContentPart(part.Text))
 		case loom.ContentImage:
-			image := openai.ChatCompletionContentPartImageImageURLParam{URL: part.ImageURL}
+			image := openai.ChatCompletionContentPartImageImageURLParam{URL: part.ImageURL, Detail: ""}
 			// A detail the caller did not set is not sent, so the provider keeps its default.
 			if part.ImageDetail != "" {
 				image.Detail = part.ImageDetail

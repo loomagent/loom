@@ -50,26 +50,37 @@ func invoke(ctx context.Context) (string, error) {
 }
 
 // At formats a point in time using the tool's fixed Beijing timezone. It is
-// exported for deterministic rendering and tests; New always uses time.Now.
+// exported for deterministic rendering and tests; New always uses [time.Now].
 func At(now time.Time) Response {
-	localTime := now.In(beijing)
+	localTime := now.In(beijing())
 	weekday := localTime.Weekday()
 	return Response{
 		UTCTime:      now.UTC().Format(time.RFC3339),
 		LocalTime:    localTime.Format(time.RFC3339),
 		Timezone:     "Asia/Shanghai",
-		LocalWeekday: fmt.Sprintf("%s (%s)", weekday.String(), weekdayCN[weekday]),
+		LocalWeekday: fmt.Sprintf("%s (%s)", weekday.String(), weekdayCN(weekday)),
 	}
 }
 
-var beijing = time.FixedZone("Asia/Shanghai", 8*60*60)
+func beijing() *time.Location { return time.FixedZone("Asia/Shanghai", 8*60*60) }
 
-var weekdayCN = map[time.Weekday]string{
-	time.Sunday:    "星期日",
-	time.Monday:    "星期一",
-	time.Tuesday:   "星期二",
-	time.Wednesday: "星期三",
-	time.Thursday:  "星期四",
-	time.Friday:    "星期五",
-	time.Saturday:  "星期六",
+func weekdayCN(weekday time.Weekday) string {
+	switch weekday {
+	case time.Sunday:
+		return "星期日"
+	case time.Monday:
+		return "星期一"
+	case time.Tuesday:
+		return "星期二"
+	case time.Wednesday:
+		return "星期三"
+	case time.Thursday:
+		return "星期四"
+	case time.Friday:
+		return "星期五"
+	case time.Saturday:
+		return "星期六"
+	default:
+		return ""
+	}
 }

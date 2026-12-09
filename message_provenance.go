@@ -41,10 +41,15 @@ func NewFrameworkUserMessage(purpose MessagePurpose, content string) Message {
 // shares whatever parts it carries.
 func newUserMessage(source MessageSource, purpose MessagePurpose, parts []ContentPart) Message {
 	return Message{
-		Role:    RoleUser,
-		Parts:   parts,
-		source:  source,
-		purpose: purpose,
+		Role:             RoleUser,
+		Parts:            parts,
+		source:           source,
+		purpose:          purpose,
+		ReasoningContent: "",
+		ToolCalls:        nil,
+		ReasoningDetails: nil,
+		Name:             "",
+		ToolCallID:       "",
 	}
 }
 

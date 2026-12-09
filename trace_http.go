@@ -30,7 +30,7 @@ import (
 //
 // No trace context is injected into the outgoing request: third-party APIs get no
 // traceparent header. A request whose context carries no recording span passes
-// straight through without a span. A nil base uses http.DefaultTransport.
+// straight through without a span. A nil base uses [http.DefaultTransport].
 func TracingTransport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -48,7 +48,7 @@ func TracingTransport(base http.RoundTripper) http.RoundTripper {
 
 // TracingHTTPClient returns a copy of client whose transport is wrapped with
 // TracingTransport. A nil client yields a fresh client with no timeout of its own, the
-// same as http.DefaultClient.
+// same as [http.DefaultClient].
 //
 // A client Timeout is moved onto each request as a context deadline that lasts until
 // the response body is closed, the deadline passes, or a read fails. net/http only
@@ -91,6 +91,7 @@ func (d deadlineTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 type cancelOnCloseBody struct {
 	io.ReadCloser
+
 	cancel context.CancelFunc
 }
 
@@ -116,10 +117,10 @@ func (t *tracingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return t.otel.RoundTrip(req)
 }
 
-// CloseIdleConnections lets http.Client.CloseIdleConnections reach the base transport.
+// CloseIdleConnections lets [http.Client.CloseIdleConnections] reach the base transport.
 func (t *tracingTransport) CloseIdleConnections() { closeIdle(t.base) }
 
-// CloseIdleConnections lets http.Client.CloseIdleConnections reach the base transport.
+// CloseIdleConnections lets [http.Client.CloseIdleConnections] reach the base transport.
 func (d deadlineTransport) CloseIdleConnections() { closeIdle(d.base) }
 
 func closeIdle(rt http.RoundTripper) {
@@ -155,7 +156,7 @@ func HeadersJSON(h http.Header) string {
 	for name, values := range h {
 		masked := make([]string, len(values))
 		for i, v := range values {
-			if apiKeyHeaders[strings.ToLower(name)] {
+			if isAPIKeyHeader(name) {
 				masked[i] = maskSecret(v)
 			} else {
 				masked[i] = v
@@ -170,11 +171,18 @@ func HeadersJSON(h http.Header) string {
 	return string(b)
 }
 
-// apiKeyHeaders lists, lower-cased, the exact headers loom's providers put their API
-// key in. Add a header here when a new provider sends its key elsewhere.
-var apiKeyHeaders = map[string]bool{
-	"authorization": true, // "Bearer <key>": ark, deepseek, zhipuai, openrouter (openai-go), unifuncs
-	"x-api-key":     true, // serper
+// isAPIKeyHeader reports whether name, compared case-insensitively, is one of the exact
+// headers loom's providers put their API key in. Add a header here when a new provider
+// sends its key elsewhere.
+func isAPIKeyHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "authorization": // "Bearer <key>": ark, deepseek, zhipuai, openrouter (openai-go), unifuncs
+		return true
+	case "x-api-key": // serper
+		return true
+	default:
+		return false
+	}
 }
 
 // maskSecret keeps an auth scheme such as "Bearer " and the first and last four

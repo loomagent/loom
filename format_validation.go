@@ -59,7 +59,7 @@ func validateClockTime(_ context.Context, value string) error {
 
 // validateOffsetDateTime reports a timestamp whose date or clock the calendar does not have. The
 // shape pattern already required an offset, so this only decides what the numbers mean.
-func validateOffsetDateTime(_ context.Context, value string) error {
+func validateOffsetDateTime(ctx context.Context, value string) error {
 	date, clock, found := strings.Cut(value, "T")
 	if !found {
 		date, clock, found = strings.Cut(value, "t")
@@ -67,10 +67,10 @@ func validateOffsetDateTime(_ context.Context, value string) error {
 	if !found {
 		return Invalid("%q is not a timestamp; write it as RFC 3339, such as 1963-06-19T08:30:06Z", value)
 	}
-	if err := validateCalendarDate(context.Background(), date); err != nil {
+	if err := validateCalendarDate(ctx, date); err != nil {
 		return Invalid("%q is not a timestamp; the date part is not a day the calendar has", value)
 	}
-	if err := validateClockTime(context.Background(), clock); err != nil {
+	if err := validateClockTime(ctx, clock); err != nil {
 		return Invalid("%q is not a timestamp; the time part is not a time the clock has", value)
 	}
 	return nil

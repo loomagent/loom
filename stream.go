@@ -11,7 +11,7 @@ import "context"
 // A failed AppendText is governed by the Sink error policy, which swallows it by
 // default and reports it through OnSinkErr. Callers normally need not check the
 // error it returns; the interface keeps one so strict mode has it to use.
-type ReasoningStream interface {
+type ReasoningStream interface { //nolint:iface // exported API: kept distinct from FinalAnswerStream for callers
 	// AppendText appends one increment of text: a single chunk of the model stream.
 	// An empty string is a no-op.
 	AppendText(ctx context.Context, chunk string) error
@@ -29,7 +29,7 @@ type ReasoningStream interface {
 //
 // When its closure ends normally the Turn becomes sealed, and later Write* or
 // Open* calls return ErrTurnClosed.
-type FinalAnswerStream interface {
+type FinalAnswerStream interface { //nolint:iface // exported API: kept distinct from ReasoningStream for callers
 	AppendText(ctx context.Context, chunk string) error
 	SetFinalText(text string)
 }

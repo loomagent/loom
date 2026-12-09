@@ -1,4 +1,4 @@
-package modelfactory
+package modelfactory_test
 
 import (
 	"context"
@@ -10,46 +10,74 @@ import (
 	"testing"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/modelfactory"
 )
 
 func TestBuild(t *testing.T) {
-	caps := &loom.ModelCapabilities{MaxContextTokens: 128_000}
+	t.Parallel()
+
+	caps := &loom.ModelCapabilities{MaxContextTokens: 128_000, StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, Vision: false}
 	tests := []struct {
 		name     string
-		cfg      Config
+		cfg      modelfactory.Config
 		wantName string
 	}{
 		{
 			name:     "zhipuai",
-			cfg:      Config{Provider: ProviderZhipuAI, APIKey: "key", Model: "glm-5.3", Capabilities: caps},
+			cfg:      modelfactory.Config{Provider: modelfactory.ProviderZhipuAI, APIKey: "key", Model: "glm-5.3", Capabilities: caps, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, BaseURL: "", Retry: nil, HTTPClient: nil, RequestHeaders: nil, AttemptLimiter: nil, QuotaKey: "", QuotaLabel: ""},
 			wantName: "zhipuai/glm-5.3",
 		},
 		{
 			name: "ark",
-			cfg: Config{
-				Provider:     ProviderArk,
-				APIKey:       "test-key",
-				Model:        "ep-test",
-				Capabilities: caps,
+			cfg: modelfactory.Config{
+				Provider:       modelfactory.ProviderArk,
+				APIKey:         "test-key",
+				Model:          "ep-test",
+				Capabilities:   caps,
+				Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+				BaseURL:        "",
+				Retry:          nil,
+				HTTPClient:     nil,
+				RequestHeaders: nil,
+				AttemptLimiter: nil,
+				QuotaKey:       "",
+				QuotaLabel:     "",
 			},
 			wantName: "ark/ep-test",
 		},
 		{
 			name: "deepseek default model",
-			cfg: Config{
-				Provider:     ProviderDeepSeek,
-				APIKey:       "test-key",
-				Capabilities: caps,
+			cfg: modelfactory.Config{
+				Provider:       modelfactory.ProviderDeepSeek,
+				APIKey:         "test-key",
+				Capabilities:   caps,
+				Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+				Model:          "",
+				BaseURL:        "",
+				Retry:          nil,
+				HTTPClient:     nil,
+				RequestHeaders: nil,
+				AttemptLimiter: nil,
+				QuotaKey:       "",
+				QuotaLabel:     "",
 			},
 			wantName: "deepseek/deepseek-v4-flash",
 		},
 		{
 			name: "openrouter",
-			cfg: Config{
-				Provider:     ProviderOpenRouter,
-				APIKey:       "test-key",
-				Model:        "x-ai/grok-4.3",
-				Capabilities: caps,
+			cfg: modelfactory.Config{
+				Provider:       modelfactory.ProviderOpenRouter,
+				APIKey:         "test-key",
+				Model:          "x-ai/grok-4.3",
+				Capabilities:   caps,
+				Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+				BaseURL:        "",
+				Retry:          nil,
+				HTTPClient:     nil,
+				RequestHeaders: nil,
+				AttemptLimiter: nil,
+				QuotaKey:       "",
+				QuotaLabel:     "",
 			},
 			wantName: "openrouter/x-ai/grok-4.3",
 		},
@@ -57,7 +85,9 @@ func TestBuild(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			model, err := Build(tt.cfg)
+			t.Parallel()
+
+			model, err := modelfactory.Build(tt.cfg)
 			if err != nil {
 				t.Fatalf("Build(): %v", err)
 			}
@@ -72,22 +102,26 @@ func TestBuild(t *testing.T) {
 }
 
 func TestBuildRejectsInvalidConfig(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name    string
-		cfg     Config
+		cfg     modelfactory.Config
 		wantErr error
 	}{
-		{name: "zero provider", cfg: Config{APIKey: "key"}, wantErr: ErrInvalidProvider},
-		{name: "unknown provider", cfg: Config{Provider: "other", APIKey: "key"}, wantErr: ErrInvalidProvider},
-		{name: "missing API key", cfg: Config{Provider: ProviderDeepSeek}, wantErr: ErrInvalidConfig},
-		{name: "zhipuai missing model", cfg: Config{Provider: ProviderZhipuAI, APIKey: "key"}, wantErr: ErrInvalidConfig},
-		{name: "ark missing model", cfg: Config{Provider: ProviderArk, APIKey: "key"}, wantErr: ErrInvalidConfig},
-		{name: "openrouter missing model", cfg: Config{Provider: ProviderOpenRouter, APIKey: "key"}, wantErr: ErrInvalidConfig},
+		{name: "zero provider", cfg: modelfactory.Config{APIKey: "key", Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", Model: "", BaseURL: "", Retry: nil, Capabilities: nil, HTTPClient: nil, RequestHeaders: nil, AttemptLimiter: nil, QuotaKey: "", QuotaLabel: ""}, wantErr: modelfactory.ErrInvalidProvider},
+		{name: "unknown provider", cfg: modelfactory.Config{Provider: "other", APIKey: "key", Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Model: "", BaseURL: "", Retry: nil, Capabilities: nil, HTTPClient: nil, RequestHeaders: nil, AttemptLimiter: nil, QuotaKey: "", QuotaLabel: ""}, wantErr: modelfactory.ErrInvalidProvider},
+		{name: "missing API key", cfg: modelfactory.Config{Provider: modelfactory.ProviderDeepSeek, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, APIKey: "", Model: "", BaseURL: "", Retry: nil, Capabilities: nil, HTTPClient: nil, RequestHeaders: nil, AttemptLimiter: nil, QuotaKey: "", QuotaLabel: ""}, wantErr: modelfactory.ErrInvalidConfig},
+		{name: "zhipuai missing model", cfg: modelfactory.Config{Provider: modelfactory.ProviderZhipuAI, APIKey: "key", Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Model: "", BaseURL: "", Retry: nil, Capabilities: nil, HTTPClient: nil, RequestHeaders: nil, AttemptLimiter: nil, QuotaKey: "", QuotaLabel: ""}, wantErr: modelfactory.ErrInvalidConfig},
+		{name: "ark missing model", cfg: modelfactory.Config{Provider: modelfactory.ProviderArk, APIKey: "key", Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Model: "", BaseURL: "", Retry: nil, Capabilities: nil, HTTPClient: nil, RequestHeaders: nil, AttemptLimiter: nil, QuotaKey: "", QuotaLabel: ""}, wantErr: modelfactory.ErrInvalidConfig},
+		{name: "openrouter missing model", cfg: modelfactory.Config{Provider: modelfactory.ProviderOpenRouter, APIKey: "key", Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Model: "", BaseURL: "", Retry: nil, Capabilities: nil, HTTPClient: nil, RequestHeaders: nil, AttemptLimiter: nil, QuotaKey: "", QuotaLabel: ""}, wantErr: modelfactory.ErrInvalidConfig},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			model, err := Build(tt.cfg)
+			t.Parallel()
+
+			model, err := modelfactory.Build(tt.cfg)
 			if model != nil {
 				t.Fatalf("Build() model = %T, want nil", model)
 			}
@@ -99,25 +133,36 @@ func TestBuildRejectsInvalidConfig(t *testing.T) {
 }
 
 type stubLoader struct {
-	cfg   Config
+	cfg   modelfactory.Config
 	err   error
 	gotID string
 }
 
-func (l *stubLoader) LoadModelConfig(_ context.Context, modelID string) (Config, error) {
+func (l *stubLoader) LoadModelConfig(_ context.Context, modelID string) (modelfactory.Config, error) {
 	l.gotID = modelID
 	return l.cfg, l.err
 }
 
 func TestFactoryBuild(t *testing.T) {
-	loader := &stubLoader{cfg: Config{
-		Provider: ProviderOpenRouter,
-		APIKey:   "test-key",
-		Model:    "openai/gpt-test",
-	}}
-	factory := Factory{Loader: loader}
+	t.Parallel()
 
-	model, err := factory.Build(context.Background(), "primary")
+	loader := &stubLoader{cfg: modelfactory.Config{
+		Provider:       modelfactory.ProviderOpenRouter,
+		APIKey:         "test-key",
+		Model:          "openai/gpt-test",
+		Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+		BaseURL:        "",
+		Retry:          nil,
+		Capabilities:   nil,
+		HTTPClient:     nil,
+		RequestHeaders: nil,
+		AttemptLimiter: nil,
+		QuotaKey:       "",
+		QuotaLabel:     "",
+	}, err: nil, gotID: ""}
+	factory := modelfactory.Factory{Loader: loader}
+
+	model, err := factory.Build(t.Context(), "primary")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,23 +175,31 @@ func TestFactoryBuild(t *testing.T) {
 }
 
 func TestFactoryBuildErrors(t *testing.T) {
+	t.Parallel()
+
 	t.Run("nil loader", func(t *testing.T) {
-		_, err := (Factory{}).Build(context.Background(), "model")
-		if !errors.Is(err, ErrInvalidConfig) {
+		t.Parallel()
+
+		_, err := (modelfactory.Factory{Loader: nil}).Build(t.Context(), "model")
+		if !errors.Is(err, modelfactory.ErrInvalidConfig) {
 			t.Fatalf("error = %v", err)
 		}
 	})
 
 	t.Run("empty model ID", func(t *testing.T) {
-		_, err := (Factory{Loader: &stubLoader{}}).Build(context.Background(), " ")
-		if !errors.Is(err, ErrInvalidConfig) {
+		t.Parallel()
+
+		_, err := (modelfactory.Factory{Loader: &stubLoader{cfg: modelfactory.Config{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", APIKey: "", Model: "", BaseURL: "", Retry: nil, Capabilities: nil, HTTPClient: nil, RequestHeaders: nil, AttemptLimiter: nil, QuotaKey: "", QuotaLabel: ""}, err: nil, gotID: ""}}).Build(t.Context(), " ")
+		if !errors.Is(err, modelfactory.ErrInvalidConfig) {
 			t.Fatalf("error = %v", err)
 		}
 	})
 
 	t.Run("loader error", func(t *testing.T) {
+		t.Parallel()
+
 		want := errors.New("load failed")
-		_, err := (Factory{Loader: &stubLoader{err: want}}).Build(context.Background(), "model")
+		_, err := (modelfactory.Factory{Loader: &stubLoader{err: want, cfg: modelfactory.Config{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", APIKey: "", Model: "", BaseURL: "", Retry: nil, Capabilities: nil, HTTPClient: nil, RequestHeaders: nil, AttemptLimiter: nil, QuotaKey: "", QuotaLabel: ""}, gotID: ""}}).Build(t.Context(), "model")
 		if !errors.Is(err, want) {
 			t.Fatalf("error = %v", err)
 		}
@@ -174,13 +227,15 @@ func (p recordingPermit) Finish(result loom.AttemptResult) {
 // with the quota identity that was declared, and told how the attempt ended. Loom ships no
 // limiter, so this is the whole of the framework's part in pacing.
 func TestBuildPassesAnAttemptLimiterThrough(t *testing.T) {
+	t.Parallel()
+
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"model":"deepseek-chat","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`)
 	}))
-	limiter := &recordingLimiter{}
-	model, err := Build(Config{
-		Provider:       ProviderDeepSeek,
+	limiter := &recordingLimiter{acquired: nil, finished: nil}
+	model, err := modelfactory.Build(modelfactory.Config{
+		Provider:       modelfactory.ProviderDeepSeek,
 		APIKey:         "key",
 		Model:          "deepseek-chat",
 		BaseURL:        "https://example.com",
@@ -188,15 +243,27 @@ func TestBuildPassesAnAttemptLimiterThrough(t *testing.T) {
 		AttemptLimiter: limiter,
 		QuotaKey:       "credential-fingerprint",
 		QuotaLabel:     "deepseek",
+		Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+		Retry:          nil,
+		Capabilities:   nil,
+		RequestHeaders: nil,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := model.Chat(context.Background(), loom.ChatRequest{
-		Messages:  []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}}},
-		Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled},
-	}); err != nil {
-		t.Fatal(err)
+	if _, chatErr := model.Chat(t.Context(), loom.ChatRequest{
+		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+		Tools:            nil,
+		ToolChoice:       nil,
+		Temperature:      nil,
+		TopP:             nil,
+		MaxTokens:        nil,
+		Stop:             nil,
+		ResponseFormat:   "",
+		StructuredOutput: nil,
+	}); chatErr != nil {
+		t.Fatal(chatErr)
 	}
 	if len(limiter.acquired) != 1 {
 		t.Fatalf("acquired = %+v", limiter.acquired)
@@ -213,11 +280,21 @@ func TestBuildPassesAnAttemptLimiterThrough(t *testing.T) {
 // A limiter with no quota would pace every attempt under a key nobody else shares, which looks
 // like pacing and is not, so it is refused where it is configured.
 func TestBuildRequiresAQuotaWithALimiter(t *testing.T) {
-	_, err := Build(Config{
-		Provider:       ProviderDeepSeek,
+	t.Parallel()
+
+	_, err := modelfactory.Build(modelfactory.Config{
+		Provider:       modelfactory.ProviderDeepSeek,
 		APIKey:         "key",
 		Model:          "deepseek-chat",
-		AttemptLimiter: &recordingLimiter{},
+		AttemptLimiter: &recordingLimiter{acquired: nil, finished: nil},
+		Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+		BaseURL:        "",
+		Retry:          nil,
+		Capabilities:   nil,
+		HTTPClient:     nil,
+		RequestHeaders: nil,
+		QuotaKey:       "",
+		QuotaLabel:     "",
 	})
 	if err == nil || !strings.Contains(err.Error(), "QuotaKey") {
 		t.Fatalf("error = %v", err)
@@ -227,29 +304,43 @@ func TestBuildRequiresAQuotaWithALimiter(t *testing.T) {
 // A caller's own retry policy survives the limiter: the limiter is added to it rather than
 // replacing it, which the attempt count shows.
 func TestBuildKeepsTheCallersRetryPolicy(t *testing.T) {
+	t.Parallel()
+
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = fmt.Fprint(w, `{"error":{"message":"down"}}`)
 	}))
-	limiter := &recordingLimiter{}
-	model, err := Build(Config{
-		Provider:       ProviderDeepSeek,
+	limiter := &recordingLimiter{acquired: nil, finished: nil}
+	model, err := modelfactory.Build(modelfactory.Config{
+		Provider:       modelfactory.ProviderDeepSeek,
 		APIKey:         "key",
 		Model:          "deepseek-chat",
 		BaseURL:        "https://example.com",
 		HTTPClient:     server.Client(),
-		Retry:          &loom.RetryConfig{Mode: loom.RetryModeDisabled},
+		Retry:          &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}},
 		AttemptLimiter: limiter,
 		QuotaKey:       "fingerprint",
+		Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+		Capabilities:   nil,
+		RequestHeaders: nil,
+		QuotaLabel:     "",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := model.Chat(context.Background(), loom.ChatRequest{
-		Messages:  []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}}},
-		Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled},
-	}); err == nil {
+	if _, chatErr := model.Chat(t.Context(), loom.ChatRequest{
+		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+		Tools:            nil,
+		ToolChoice:       nil,
+		Temperature:      nil,
+		TopP:             nil,
+		MaxTokens:        nil,
+		Stop:             nil,
+		ResponseFormat:   "",
+		StructuredOutput: nil,
+	}); chatErr == nil {
 		t.Fatal("an endpoint that is down must fail")
 	}
 	// Retries are disabled by the caller's policy, so exactly one attempt was admitted.

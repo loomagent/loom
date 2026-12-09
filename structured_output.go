@@ -1,11 +1,14 @@
 // Structured model calls require complete JSON responses that satisfy the same
 // declared contract used for tool arguments, with the model output in place of
 // the model input.
+//
+//nolint:revive,godoclint // a file comment that go doc already shows as package documentation; kept so the docs stay unchanged
 package loom
 
 import (
+	"bytes"
 	"context"
-	stdjson "encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -53,8 +56,8 @@ type StructuredAttempt struct {
 }
 
 // StructuredAttemptsError reports a structured call that asked for more than one attempt and
-// failed. It records how many attempts were spent and unwraps to the last failure, so errors.Is
-// and errors.As still reach it. A single-attempt call returns its error unwrapped.
+// failed. It records how many attempts were spent and unwraps to the last failure, so [errors.Is]
+// and [errors.As] still reach it. A single-attempt call returns its error unwrapped.
 type StructuredAttemptsError struct {
 	Attempts uint64
 	Err      error
@@ -200,7 +203,48 @@ func ChatStructuredArgs(
 		return Args{}, nil, errors.New("loom.ChatStructuredArgs: contract must not be nil")
 	}
 
-	cfg := structuredConfig{}
+	cfg, attempts, err := newStructuredArgsConfig(contract, opts)
+	if err != nil {
+		return Args{}, nil, err
+	}
+
+	// The provider sees a private clone; the contract keeps validating against
+	// its own copy, so a provider SDK cannot mutate what DecodeContext enforces.
+	schema := contract.Schema()
+
+	request := req
+	for attempt := uint64(1); ; attempt++ {
+		args, resp, attemptErr := runStructuredAttempt(ctx, cfg, contract, model, purpose, request, schema)
+		if attemptErr == nil {
+			return args, resp, nil
+		}
+		if structuredAttemptsEnded(ctx, attemptErr) {
+			return Args{}, resp, attemptErr
+		}
+		if attempt >= attempts {
+			return Args{}, resp, wrapStructuredAttempts(attempts, attemptErr)
+		}
+		next, nextErr := cfg.nextRequest(ctx, StructuredAttempt{
+			Number:   attempt,
+			Request:  cloneChatRequest(request),
+			Response: resp,
+			Err:      attemptErr,
+			Contract: contract,
+		})
+		if nextErr != nil {
+			return Args{}, resp, &StructuredNextRequestError{Attempt: attempt, Err: nextErr, ModelErr: attemptErr}
+		}
+		if next == nil {
+			return Args{}, resp, wrapStructuredAttempts(attempts, attemptErr)
+		}
+		request = *next
+	}
+}
+
+// newStructuredArgsConfig applies opts and returns the config and the number
+// of attempts it allows.
+func newStructuredArgsConfig(contract *ArgsContract, opts []StructuredOption) (structuredConfig, uint64, error) {
+	cfg := structuredConfig{name: "", description: "", validate: nil, callOptions: nil, attempts: 0, attemptTimeout: 0, nextRequest: nil}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
@@ -214,56 +258,29 @@ func ChatStructuredArgs(
 		cfg.description = "structured response"
 	}
 
-	// The provider sees a private clone; the contract keeps validating against
-	// its own copy, so a provider SDK cannot mutate what DecodeContext enforces.
-	schema := contract.Schema()
-
 	attempts := cfg.attempts
 	if attempts == 0 {
 		attempts = 1
 	}
 	if attempts > 1 && cfg.nextRequest == nil {
-		return Args{}, nil, errors.New("loom.ChatStructuredArgs: WithStructuredNextRequest is required when WithStructuredAttempts asks for more than one attempt: what the next request says is the caller's decision")
+		return structuredConfig{}, 0, errors.New("loom.ChatStructuredArgs: WithStructuredNextRequest is required when WithStructuredAttempts asks for more than one attempt: what the next request says is the caller's decision")
 	}
+	return cfg, attempts, nil
+}
 
-	request := req
-	var lastResponse *ChatResponse
-	var lastErr error
-	for attempt := uint64(1); ; attempt++ {
-		args, resp, err := runStructuredAttempt(ctx, cfg, contract, model, purpose, request, schema)
-		if err == nil {
-			return args, resp, nil
-		}
-		if _, persistenceFailure := errors.AsType[*ObservationError](err); persistenceFailure {
-			return Args{}, resp, err
-		}
-		if errors.Is(err, ErrMissingUserMessage) {
-			return Args{}, resp, err
-		}
-		lastResponse, lastErr = resp, err
-		if ctx.Err() != nil {
-			// The caller's ctx ended: that error is the story, and the callback is not asked to
-			// continue a run the caller stopped.
-			return Args{}, lastResponse, lastErr
-		}
-		if attempt >= attempts {
-			return Args{}, lastResponse, wrapStructuredAttempts(attempts, lastErr)
-		}
-		next, nextErr := cfg.nextRequest(ctx, StructuredAttempt{
-			Number:   attempt,
-			Request:  cloneChatRequest(request),
-			Response: resp,
-			Err:      err,
-			Contract: contract,
-		})
-		if nextErr != nil {
-			return Args{}, resp, &StructuredNextRequestError{Attempt: attempt, Err: nextErr, ModelErr: err}
-		}
-		if next == nil {
-			return Args{}, lastResponse, wrapStructuredAttempts(attempts, lastErr)
-		}
-		request = *next
+// structuredAttemptsEnded reports whether a failed attempt ends the call
+// without asking for another one: a persistence failure, a request with no
+// user message, or the caller's ctx ending. When the caller's ctx ended, that
+// error is the story, and the callback is not asked to continue a run the
+// caller stopped.
+func structuredAttemptsEnded(ctx context.Context, err error) bool {
+	if _, persistenceFailure := errors.AsType[*ObservationError](err); persistenceFailure {
+		return true
 	}
+	if errors.Is(err, ErrMissingUserMessage) {
+		return true
+	}
+	return ctx.Err() != nil
 }
 
 // runStructuredAttempt performs one attempt under its own deadline: the model call, with failover
@@ -340,11 +357,14 @@ func cloneChatRequest(request ChatRequest) ChatRequest {
 	return request
 }
 
+// defaultStructuredOutputName stands in for a name with nothing a provider accepts.
+const defaultStructuredOutputName = "structured_output"
+
 // NormalizeStructuredOutputName builds a response_format name a provider accepts.
 func NormalizeStructuredOutputName(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "structured_output"
+		return defaultStructuredOutputName
 	}
 	var b strings.Builder
 	lastUnderscore := false
@@ -377,14 +397,14 @@ func NormalizeStructuredOutputName(name string) string {
 	}
 	out := strings.Trim(b.String(), "_-")
 	if out == "" {
-		return "structured_output"
+		return defaultStructuredOutputName
 	}
 	if len(out) > maxStructuredOutputNameLen {
 		out = out[:maxStructuredOutputNameLen]
 		out = strings.Trim(out, "_-")
 	}
 	if out == "" {
-		return "structured_output"
+		return defaultStructuredOutputName
 	}
 	return out
 }
@@ -399,35 +419,72 @@ func StructuredSchemaObject(schema *Schema) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out map[string]any
-	decoder := stdjson.NewDecoder(strings.NewReader(string(data)))
-	decoder.UseNumber()
-	if err := decoder.Decode(&out); err != nil {
+	value, err := decodeSchemaWireValue(jsontext.NewDecoder(bytes.NewReader(data)))
+	if err != nil {
 		return nil, err
 	}
-	return schemaWireValue(out).(map[string]any), nil
+	out, ok := value.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("schema encoded as %T, want a JSON object", value)
+	}
+	return out, nil
 }
 
 // schemaWireNumber keeps number tokens numeric even in SDK encoders that treat
-// encoding/json.Number as its underlying string kind.
+// [encoding/json.Number] as its underlying string kind.
 type schemaWireNumber string
 
 func (n schemaWireNumber) MarshalJSON() ([]byte, error) { return []byte(n), nil }
 
-func schemaWireValue(value any) any {
-	switch v := value.(type) {
-	case stdjson.Number:
-		return schemaWireNumber(v)
-	case map[string]any:
-		for key, item := range v {
-			v[key] = schemaWireValue(item)
-		}
-	case []any:
-		for i, item := range v {
-			v[i] = schemaWireValue(item)
-		}
+// decodeSchemaWireValue reads one JSON value into plain Go values, keeping every number
+// as the literal it was written with so no precision is lost on the way to the SDK.
+func decodeSchemaWireValue(decoder *jsontext.Decoder) (any, error) {
+	token, err := decoder.ReadToken()
+	if err != nil {
+		return nil, err
 	}
-	return value
+	switch token.Kind() {
+	case jsontext.KindNull:
+		return nil, nil //nolint:nilnil // JSON null decodes to a nil value, as it did through encoding/json
+	case jsontext.KindTrue, jsontext.KindFalse:
+		return token.Bool(), nil
+	case jsontext.KindString:
+		return token.String(), nil
+	case jsontext.KindNumber:
+		return schemaWireNumber(token.String()), nil
+	case jsontext.KindBeginObject:
+		object := make(map[string]any)
+		for decoder.PeekKind() != jsontext.KindEndObject {
+			nameToken, nameErr := decoder.ReadToken()
+			if nameErr != nil {
+				return nil, nameErr
+			}
+			// A token is only valid until the next read, so the name is copied out first.
+			name := nameToken.String()
+			item, itemErr := decodeSchemaWireValue(decoder)
+			if itemErr != nil {
+				return nil, itemErr
+			}
+			object[name] = item
+		}
+		_, err = decoder.ReadToken()
+		return object, err
+	case jsontext.KindBeginArray:
+		array := make([]any, 0)
+		for decoder.PeekKind() != jsontext.KindEndArray {
+			item, itemErr := decodeSchemaWireValue(decoder)
+			if itemErr != nil {
+				return nil, itemErr
+			}
+			array = append(array, item)
+		}
+		_, err = decoder.ReadToken()
+		return array, err
+	case jsontext.KindInvalid, jsontext.KindEndObject, jsontext.KindEndArray:
+		return nil, fmt.Errorf("unexpected JSON token %v", token.Kind())
+	default:
+		return nil, fmt.Errorf("unexpected JSON token %v", token.Kind())
+	}
 }
 
 func withStructuredOutputRequest(req ChatRequest, caps ModelCapabilities, name, description string, schema *Schema) (ChatRequest, error) {
@@ -442,17 +499,21 @@ func withStructuredOutputRequest(req ChatRequest, caps ModelCapabilities, name, 
 		}
 	case StructuredOutputJSONObject:
 		req.ResponseFormat = ResponseFormatJSONObject
-		req.StructuredOutput = &StructuredOutput{Mode: StructuredOutputJSONObject}
+		req.StructuredOutput = &StructuredOutput{Mode: StructuredOutputJSONObject, Name: "", Description: "", Schema: nil}
 	case StructuredOutputNone:
 		// A model that declares no structured-output support cannot be constrained by this
 		// call, and rewriting the prompt to compensate would hide the request from whoever
 		// wrote the conversation. Fail instead of calling more quietly.
 		return ChatRequest{}, fmt.Errorf("loom: model declares structured_output=%q, so it cannot be asked for structured output", caps.StructuredOutput)
-	default:
+	case StructuredOutputUnsupported:
 		// Undeclared capability: the request goes out exactly as the caller wrote it, the
 		// same way an undeclared capability passes through everywhere else. The contract
 		// still validates the response locally, and an invalid response is returned with the
 		// response attached, for the caller to decide what to send next.
+		req.ResponseFormat = ResponseFormatDefault
+		req.StructuredOutput = nil
+	default:
+		// An unrecognized declaration passes through the same way.
 		req.ResponseFormat = ResponseFormatDefault
 		req.StructuredOutput = nil
 	}

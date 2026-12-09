@@ -1,4 +1,4 @@
-package web
+package web_test
 
 import (
 	"context"
@@ -6,44 +6,50 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/loomagent/loom/tools/web"
 )
 
-type fakeSearcher struct{ request SearchRequest }
+type fakeSearcher struct{ request web.SearchRequest }
 
-func (f *fakeSearcher) Search(_ context.Context, request SearchRequest) (SearchResponse, error) {
+func (f *fakeSearcher) Search(_ context.Context, request web.SearchRequest) (web.SearchResponse, error) {
 	f.request = request
-	return SearchResponse{Results: []SearchResult{{Title: "Result", URL: "https://example.com", Snippet: "text"}}}, nil
+	return web.SearchResponse{Results: []web.SearchResult{{Title: "Result", URL: "https://example.com", Snippet: "text", Date: "", DateSource: "", Position: 0, PublishedAt: nil, Metadata: nil}}, Metadata: nil}, nil
 }
 
 func TestSearchTool(t *testing.T) {
-	provider := &fakeSearcher{}
-	tool, err := NewSearchTool(provider, SearchToolOptions{})
+	t.Parallel()
+
+	provider := &fakeSearcher{request: web.SearchRequest{Query: "", Limit: 0}}
+	tool, err := web.NewSearchTool(provider, web.SearchToolOptions{Name: "", Description: "", DefaultLimit: 0, MaxLimit: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := tool.Invoke(context.Background(), `{"query":"loom agents"}`)
+	out, err := tool.Invoke(t.Context(), `{"query":"loom agents"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if provider.request.Query != "loom agents" || provider.request.Limit != 10 {
 		t.Fatalf("request = %+v", provider.request)
 	}
-	info, err := tool.Info(context.Background())
-	if err != nil || info.Name != ToolNameSearch {
+	info, err := tool.Info(t.Context())
+	if err != nil || info.Name != web.ToolNameSearch {
 		t.Fatalf("tool name = %q, err = %v", info.Name, err)
 	}
-	var response SearchResponse
-	if err := jsonv2.Unmarshal([]byte(out), &response); err != nil || len(response.Results) != 1 {
-		t.Fatalf("output = %s, err=%v", out, err)
+	var response web.SearchResponse
+	if unmarshalErr := jsonv2.Unmarshal([]byte(out), &response); unmarshalErr != nil || len(response.Results) != 1 {
+		t.Fatalf("output = %s, err=%v", out, unmarshalErr)
 	}
 }
 
 func TestSearchToolSchemaComesFromRequestStruct(t *testing.T) {
-	tool, err := NewSearchTool(&fakeSearcher{}, SearchToolOptions{DefaultLimit: 3, MaxLimit: 7})
+	t.Parallel()
+
+	tool, err := web.NewSearchTool(&fakeSearcher{request: web.SearchRequest{Query: "", Limit: 0}}, web.SearchToolOptions{DefaultLimit: 3, MaxLimit: 7, Name: "", Description: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := tool.Info(context.Background())
+	info, err := tool.Info(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,38 +62,40 @@ func TestSearchToolSchemaComesFromRequestStruct(t *testing.T) {
 	if description := info.Parameters.Properties["limit"].Description; !strings.Contains(description, "default 3, max 7") {
 		t.Fatalf("limit description = %q", description)
 	}
-	if _, err := tool.Invoke(context.Background(), `{"query":"loom","limit":8}`); err == nil || !strings.Contains(err.Error(), `"limit" must be at most 7`) {
-		t.Fatalf("out-of-range error = %v", err)
+	if _, invokeErr := tool.Invoke(t.Context(), `{"query":"loom","limit":8}`); invokeErr == nil || !strings.Contains(invokeErr.Error(), `"limit" must be at most 7`) {
+		t.Fatalf("out-of-range error = %v", invokeErr)
 	}
 }
 
-type fakeReader struct{ request ReadRequest }
+type fakeReader struct{ request web.ReadRequest }
 
-func (f *fakeReader) Read(_ context.Context, request ReadRequest) (Document, error) {
+func (f *fakeReader) Read(_ context.Context, request web.ReadRequest) (web.Document, error) {
 	f.request = request
-	return Document{Title: "Page", Markdown: "# Page"}, nil
+	return web.Document{Title: "Page", Markdown: "# Page", URL: "", FinalURL: "", ContentType: "", PublishedAt: nil, Metadata: nil}, nil
 }
 
 func TestReaderTool(t *testing.T) {
-	provider := &fakeReader{}
-	tool, err := NewReaderTool(provider, ReaderToolOptions{})
+	t.Parallel()
+
+	provider := &fakeReader{request: web.ReadRequest{URL: ""}}
+	tool, err := web.NewReaderTool(provider, web.ReaderToolOptions{Name: "", Description: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := tool.Invoke(context.Background(), `{"url":"https://example.com/page"}`)
+	out, err := tool.Invoke(t.Context(), `{"url":"https://example.com/page"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if provider.request.URL != "https://example.com/page" {
 		t.Fatalf("request = %+v", provider.request)
 	}
-	info, err := tool.Info(context.Background())
-	if err != nil || info.Name != ToolNameReader {
+	info, err := tool.Info(t.Context())
+	if err != nil || info.Name != web.ToolNameReader {
 		t.Fatalf("tool name = %q, err = %v", info.Name, err)
 	}
-	var document Document
-	if err := jsonv2.Unmarshal([]byte(out), &document); err != nil {
-		t.Fatal(err)
+	var document web.Document
+	if unmarshalErr := jsonv2.Unmarshal([]byte(out), &document); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
 	}
 	if document.URL != provider.request.URL || document.Markdown != "# Page" {
 		t.Fatalf("document = %+v", document)
@@ -95,28 +103,34 @@ func TestReaderTool(t *testing.T) {
 }
 
 func TestWebToolRejectsInvalidConfiguredNames(t *testing.T) {
-	if _, err := NewSearchTool(&fakeSearcher{}, SearchToolOptions{Name: " web_search"}); err == nil {
+	t.Parallel()
+
+	if _, err := web.NewSearchTool(&fakeSearcher{request: web.SearchRequest{Query: "", Limit: 0}}, web.SearchToolOptions{Name: " web_search", Description: "", DefaultLimit: 0, MaxLimit: 0}); err == nil {
 		t.Fatal("search tool accepted a name with leading whitespace")
 	}
-	if _, err := NewReaderTool(&fakeReader{}, ReaderToolOptions{Name: "web.reader"}); err == nil {
+	if _, err := web.NewReaderTool(&fakeReader{request: web.ReadRequest{URL: ""}}, web.ReaderToolOptions{Name: "web.reader", Description: ""}); err == nil {
 		t.Fatal("reader tool accepted a name with punctuation")
 	}
 }
 
 func TestReaderToolRejectsUnsafeSchemes(t *testing.T) {
-	tool, err := NewReaderTool(&fakeReader{}, ReaderToolOptions{})
+	t.Parallel()
+
+	tool, err := web.NewReaderTool(&fakeReader{request: web.ReadRequest{URL: ""}}, web.ReaderToolOptions{Name: "", Description: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, raw := range []string{"/relative", "file:///etc/passwd", "javascript:alert(1)"} {
-		if _, err := tool.Invoke(context.Background(), `{"url":"`+raw+`"}`); err == nil {
+		if _, invokeErr := tool.Invoke(t.Context(), `{"url":"`+raw+`"}`); invokeErr == nil {
 			t.Fatalf("expected %q to fail", raw)
 		}
 	}
 }
 
 func TestSearchResultOmitsZeroPosition(t *testing.T) {
-	got, err := jsonv2.Marshal(SearchResult{URL: "https://example.com"})
+	t.Parallel()
+
+	got, err := jsonv2.Marshal(web.SearchResult{URL: "https://example.com", Title: "", Snippet: "", Date: "", DateSource: "", Position: 0, PublishedAt: nil, Metadata: nil})
 	if err != nil {
 		t.Fatal(err)
 	}

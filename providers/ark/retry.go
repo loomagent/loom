@@ -3,6 +3,7 @@ package ark
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	arkmodel "github.com/volcengine/volcengine-go-sdk/service/arkruntime/model"
 
@@ -44,9 +45,9 @@ func (classifier) ClassifyError(err error) loom.ErrorClass {
 
 func classifyHTTPStatus(status int) loom.ErrorClass {
 	switch status {
-	case 429:
+	case http.StatusTooManyRequests:
 		return loom.ErrorClassRateLimit
-	case 400, 401, 402, 403, 404:
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound:
 		return loom.ErrorClassPermanent
 	default:
 		if status >= 500 {
@@ -61,8 +62,8 @@ func classifyHTTPStatus(status int) loom.ErrorClass {
 
 func (classifier) IsServiceUnavailable(err error) bool {
 	if apiErr, ok := errors.AsType[*arkmodel.APIError](err); ok {
-		return apiErr.HTTPStatusCode == 503
+		return apiErr.HTTPStatusCode == http.StatusServiceUnavailable
 	}
 	reqErr, ok := errors.AsType[*arkmodel.RequestError](err)
-	return ok && reqErr.HTTPStatusCode == 503
+	return ok && reqErr.HTTPStatusCode == http.StatusServiceUnavailable
 }

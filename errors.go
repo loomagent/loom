@@ -37,7 +37,7 @@ var ErrStalled = errors.New("loom: turn stalled")
 
 // ErrContentFilter means the model's content moderation cut the output short. A
 // handler returns it on FinishReasonContentFilter; the Run core recognises it
-// with errors.Is and records Status=failed with
+// with [errors.Is] and records Status=failed with
 // CloseReason.Code="content_filter".
 var ErrContentFilter = errors.New("loom: content filter")
 
@@ -71,6 +71,6 @@ var ErrSensitiveContentRisk = errors.New("loom: sensitive content risk")
 // model.Stream() rather than this sentinel.
 //
 // A handler returns it on FinishReasonLength; the Run core recognises it with
-// errors.Is and records Status=failed with
+// [errors.Is] and records Status=failed with
 // CloseReason.Code="output_truncated".
 var ErrOutputTruncated = errors.New("loom: output truncated")

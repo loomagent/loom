@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 
 	"github.com/loomagent/loom"
 )
@@ -36,18 +37,26 @@ func main() {
 		ConversationID: "quickstart",
 		Input:          loom.TextUserMessage("Loom"),
 		Sinks:          []loom.Sink{sink},
+		History:        nil,
+		TurnIndex:      0,
+		Metadata:       nil,
+		OnSinkErr:      nil,
+		StrictSink:     false,
+		CaptureContent: false,
+		AgentName:      "",
+		SpanAttributes: nil,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	fmt.Printf("turn %s (%s)\n", turn.Status, turn.CloseReason.Code)
+	emitf("turn %s (%s)\n", turn.Status, turn.CloseReason.Code)
 	for _, item := range turn.Items {
 		printItem(item, "  ")
 	}
-	fmt.Printf("\nthe sink saw %d started, %d finished, %d delta events\n",
+	emitf("\nthe sink saw %d started, %d finished, %d delta events\n",
 		len(sink.StartedEvents()), len(sink.FinishedEvents()), len(sink.DeltaEvents()))
-	fmt.Println("note: Run does not persist the user message, so the caller stores it first")
+	emitf("note: Run does not persist the user message, so the caller stores it first\n")
 }
 
 // printItem walks the nested item tree the way a UI would.
@@ -56,8 +65,16 @@ func printItem(item loom.Item, indent string) {
 	if item.Label != "" {
 		label = item.Label + " — " + label
 	}
-	fmt.Printf("%s%-13s %s\n", indent, item.Kind, label)
+	emitf("%s%-13s %s\n", indent, item.Kind, label)
 	for _, child := range item.Children {
 		printItem(child, indent+"  ")
+	}
+}
+
+// emitf writes one piece of the example's report to standard output; an output that cannot be
+// written ends the example, since nothing it shows would reach the reader.
+func emitf(format string, args ...any) {
+	if _, err := fmt.Fprintf(os.Stdout, format, args...); err != nil {
+		log.Fatal(err)
 	}
 }

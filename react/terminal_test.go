@@ -1,4 +1,4 @@
-package react
+package react_test
 
 import (
 	"context"
@@ -7,19 +7,20 @@ import (
 	"testing"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/react"
 )
 
 // runTerminalCase drives the loop with one marked tool and returns what it produced.
-func runTerminalCase(t *testing.T, cfg Config, conversationID string) (*Result, error) {
+func runTerminalCase(t *testing.T, cfg react.Config, conversationID string) (*react.Result, error) {
 	t.Helper()
-	var result *Result
+	var result *react.Result
 	var runErr error
 	// The run error is returned rather than asserted here: the tests that do not expect one check
 	// for themselves, and the ones that do inspect its type.
 	_, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
-		result, runErr = Run(ctx, w, cfg)
+		result, runErr = react.Run(ctx, w, cfg)
 		return runErr
-	}, loom.RunOptions{ConversationID: conversationID})
+	}, loom.RunOptions{ConversationID: conversationID, Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 	if runErr != nil {
 		return result, runErr
 	}
@@ -50,10 +51,10 @@ func TestTerminalToolEndsTheToolPhase(t *testing.T) {
 	t.Parallel()
 	terminalCalls := 0
 	model := &scriptedModel{responses: []*loom.ChatResponse{
-		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "finalize_answer"}}, FinishReason: loom.FinishReasonToolCalls},
-		{Content: "the answer", FinishReason: loom.FinishReasonStop},
-	}}
-	cfg := Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}}}, Model: model, Tools: loom.NewToolRegistry(terminalTool(&terminalCalls))}
+		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "finalize_answer", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{Content: "the answer", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+	}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
+	cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(terminalTool(&terminalCalls)), SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 	result, err := runTerminalCase(t, cfg, "terminal-phase")
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -73,8 +74,8 @@ func TestTerminalToolEndsTheToolPhase(t *testing.T) {
 	if got := model.requests[0].Tools[0].Description; got != loom.PhaseEndToolDescription {
 		t.Fatalf("the offered tool must carry the shared phase-end instruction, got %q", got)
 	}
-	if infos, err := cfg.Tools.InfoList(t.Context()); err != nil || len(infos) != 1 || infos[0].Description != "End the tool-using phase, on its own." || !infos[0].EndsToolPhase {
-		t.Fatalf("the shared registry must keep its own metadata: %+v (%v)", infos, err)
+	if infos, infoListErr := cfg.Tools.InfoList(t.Context()); infoListErr != nil || len(infos) != 1 || infos[0].Description != "End the tool-using phase, on its own." || !infos[0].EndsToolPhase {
+		t.Fatalf("the shared registry must keep its own metadata: %+v (%v)", infos, infoListErr)
 	}
 	if len(model.requests[1].Tools) != 0 {
 		t.Fatalf("the final phase must carry no tools, got %d", len(model.requests[1].Tools))
@@ -96,11 +97,11 @@ func TestMixedTerminalBatchIsRejectedWhole(t *testing.T) {
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{"found":true}`, nil })
 	model := &scriptedModel{responses: []*loom.ChatResponse{
-		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup"}, {ID: "c2", Name: "finalize_answer"}}, FinishReason: loom.FinishReasonToolCalls},
-		{ToolCalls: []loom.ToolCall{{ID: "c3", Name: "finalize_answer"}}, FinishReason: loom.FinishReasonToolCalls},
-		{Content: "the answer", FinishReason: loom.FinishReasonStop},
-	}}
-	cfg := Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls))}
+		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}, {ID: "c2", Name: "finalize_answer", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{ToolCalls: []loom.ToolCall{{ID: "c3", Name: "finalize_answer", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{Content: "the answer", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+	}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
+	cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls)), SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 	result, err := runTerminalCase(t, cfg, "mixed-batch")
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -131,13 +132,13 @@ func TestDuplicateTerminalCallsAreRejected(t *testing.T) {
 	terminalCalls := 0
 	model := &scriptedModel{responses: []*loom.ChatResponse{
 		{ToolCalls: []loom.ToolCall{
-			{ID: "c1", Name: "finalize_answer"},
-			{ID: "c2", Name: "finalize_answer"},
-		}, FinishReason: loom.FinishReasonToolCalls},
-		{ToolCalls: []loom.ToolCall{{ID: "c3", Name: "finalize_answer"}}, FinishReason: loom.FinishReasonToolCalls},
-		{Content: "the answer", FinishReason: loom.FinishReasonStop},
-	}}
-	cfg := Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}}}, Model: model, Tools: loom.NewToolRegistry(terminalTool(&terminalCalls))}
+			{ID: "c1", Name: "finalize_answer", Arguments: ""},
+			{ID: "c2", Name: "finalize_answer", Arguments: ""},
+		}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{ToolCalls: []loom.ToolCall{{ID: "c3", Name: "finalize_answer", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{Content: "the answer", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+	}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
+	cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(terminalTool(&terminalCalls)), SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 	if _, err := runTerminalCase(t, cfg, "duplicate-terminal"); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -159,12 +160,12 @@ func TestToolCallInFinalPhaseIsNotExecuted(t *testing.T) {
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil })
 	model := &scriptedModel{responses: []*loom.ChatResponse{
-		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "finalize_answer"}}, FinishReason: loom.FinishReasonToolCalls},
-		{ToolCalls: []loom.ToolCall{{ID: "c9", Name: "lookup"}}, FinishReason: loom.FinishReasonToolCalls},
-	}}
-	cfg := Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls))}
+		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "finalize_answer", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{ToolCalls: []loom.ToolCall{{ID: "c9", Name: "lookup", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+	}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
+	cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls)), SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 	result, err := runTerminalCase(t, cfg, "final-phase-tool-call")
-	if !errors.Is(err, ErrToolCallInFinalPhase) {
+	if !errors.Is(err, react.ErrToolCallInFinalPhase) {
 		t.Fatalf("err = %v, want ErrToolCallInFinalPhase", err)
 	}
 	if result != nil {
@@ -182,11 +183,11 @@ func TestTerminalToolSurvivesToolBudgets(t *testing.T) {
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil }, loom.WithBillable())
 	model := &scriptedModel{responses: []*loom.ChatResponse{
-		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup"}}, FinishReason: loom.FinishReasonToolCalls},
-		{ToolCalls: []loom.ToolCall{{ID: "c2", Name: "finalize_answer"}}, FinishReason: loom.FinishReasonToolCalls},
-		{Content: "the answer", FinishReason: loom.FinishReasonStop},
-	}}
-	cfg := Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls)), MaxToolCalls: 1}
+		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{ToolCalls: []loom.ToolCall{{ID: "c2", Name: "finalize_answer", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{Content: "the answer", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+	}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
+	cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls)), MaxToolCalls: 1, SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 	result, err := runTerminalCase(t, cfg, "terminal-budget")
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -214,16 +215,16 @@ func TestExhaustedBudgetStillOffersPhaseEndInStreamingFinal(t *testing.T) {
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil }, loom.WithBillable())
 	model := &scriptedModel{responses: []*loom.ChatResponse{
-		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup"}}, FinishReason: loom.FinishReasonToolCalls},
-		{ToolCalls: []loom.ToolCall{{ID: "c2", Name: "finalize_answer"}}, FinishReason: loom.FinishReasonToolCalls},
-		{Content: "the answer", FinishReason: loom.FinishReasonStop},
-	}}
-	var result *Result
+		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{ToolCalls: []loom.ToolCall{{ID: "c2", Name: "finalize_answer", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+		{Content: "the answer", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
+	}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
+	var result *react.Result
 	_, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		var runErr error
-		result, runErr = RunToFinalAnswer(ctx, w, Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls)), Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled}, MaxToolCalls: 1})
+		result, runErr = react.RunToFinalAnswer(ctx, w, react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(lookup, terminalTool(&terminalCalls)), Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, MaxToolCalls: 1, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil})
 		return runErr
-	}, loom.RunOptions{ConversationID: "terminal-stream-budget"})
+	}, loom.RunOptions{ConversationID: "terminal-stream-budget", Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}

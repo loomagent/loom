@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -108,7 +109,7 @@ func (c *Client) Search(ctx context.Context, request web.SearchRequest) (web.Sea
 		return web.SearchResponse{}, fmt.Errorf("serper: create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-API-KEY", c.apiKey)
+	req.Header.Set("X-Api-Key", c.apiKey)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return web.SearchResponse{}, fmt.Errorf("serper: request: %w", err)
@@ -122,8 +123,8 @@ func (c *Client) Search(ctx context.Context, request web.SearchRequest) (web.Sea
 		return web.SearchResponse{}, HTTPError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
 	var parsed searchResponse
-	if err := jsonv2.Unmarshal(body, &parsed); err != nil {
-		return web.SearchResponse{}, fmt.Errorf("serper: decode response: %w", err)
+	if unmarshalErr := jsonv2.Unmarshal(body, &parsed); unmarshalErr != nil {
+		return web.SearchResponse{}, fmt.Errorf("serper: decode response: %w", unmarshalErr)
 	}
 	if message := strings.TrimSpace(parsed.Message); message != "" && len(parsed.Organic) == 0 {
 		return web.SearchResponse{}, fmt.Errorf("serper: API error: %s", message)
@@ -136,7 +137,7 @@ func (c *Client) Search(ctx context.Context, request web.SearchRequest) (web.Sea
 			metadata[web.SearchMetadataDateSource] = "serper.organic.date"
 		}
 		if item.Position > 0 {
-			metadata[web.SearchMetadataPosition] = fmt.Sprint(item.Position)
+			metadata[web.SearchMetadataPosition] = strconv.Itoa(item.Position)
 		}
 		if len(metadata) == 0 {
 			metadata = nil
@@ -144,7 +145,8 @@ func (c *Client) Search(ctx context.Context, request web.SearchRequest) (web.Sea
 		results = append(results, web.SearchResult{
 			Title: item.Title, URL: item.Link, Snippet: item.Snippet,
 			Date: item.Date, DateSource: metadata[web.SearchMetadataDateSource], Position: item.Position,
-			Metadata: metadata,
+			Metadata:    metadata,
+			PublishedAt: nil,
 		})
 	}
 	return web.SearchResponse{Results: results, Metadata: map[string]string{web.MetadataProvider: "serper"}}, nil

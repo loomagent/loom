@@ -1,4 +1,4 @@
-package ark
+package ark_test
 
 import (
 	jsonv2 "encoding/json/v2"
@@ -7,22 +7,27 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/providers/ark"
 )
 
 // testModel points a model at an in-memory test server. The API key is a placeholder: the
 // fake server never checks it, and nothing here reaches the network.
-func testModel(t *testing.T, handler http.HandlerFunc) *Model {
+func testModel(t *testing.T, handler http.HandlerFunc) *ark.Model {
 	t.Helper()
 	server := httptest.NewTestServer(t, handler)
-	m, err := New(Config{
-		APIKey:     "test",
-		ModelName:  "ep-test",
-		BaseURL:    server.URL,
-		HTTPClient: server.Client(),
-		Retry:      &loom.RetryConfig{Mode: loom.RetryModeDisabled},
+	m, err := ark.New(ark.Config{
+		APIKey:         "test",
+		ModelName:      "ep-test",
+		BaseURL:        server.URL,
+		HTTPClient:     server.Client(),
+		Retry:          &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}},
+		Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+		Capabilities:   nil,
+		RequestHeaders: nil,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -51,14 +56,24 @@ const completionBody = `{
 // loom.ChatResponse with every field mapped, including the reasoning evidence that is
 // captured before the SDK decodes the body.
 func TestChatMapsResponse(t *testing.T) {
+	t.Parallel()
+
 	m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, completionBody)
 	})
 
 	resp, err := m.Chat(t.Context(), loom.ChatRequest{
-		Messages:  []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}}},
-		Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled},
+		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+		Tools:            nil,
+		ToolChoice:       nil,
+		Temperature:      nil,
+		TopP:             nil,
+		MaxTokens:        nil,
+		Stop:             nil,
+		ResponseFormat:   "",
+		StructuredOutput: nil,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -85,33 +100,43 @@ func TestChatMapsResponse(t *testing.T) {
 // What the endpoint actually receives: the tools with their parameter schema, the forced
 // tool choice, strict structured output, and the reasoning switch.
 func TestChatSendsDeclaredToolsAndStructuredOutput(t *testing.T) {
+	t.Parallel()
+
 	var sent map[string]any
 	m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("read request: %v", err)
 		}
-		if err := jsonv2.Unmarshal(raw, &sent); err != nil {
-			t.Errorf("decode request %s: %v", raw, err)
+		if unmarshalErr := jsonv2.Unmarshal(raw, &sent); unmarshalErr != nil {
+			t.Errorf("decode request %s: %v", raw, unmarshalErr)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"model":"ep-test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
 	})
 
 	_, err := m.Chat(t.Context(), loom.ChatRequest{
-		Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}}},
+		Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
 		Tools: []*loom.ToolInfo{{
-			Name:        "search",
-			Description: "Search the web.",
-			Parameters:  &loom.Schema{Type: "object", Properties: map[string]*loom.Schema{"q": {Type: "string"}}},
+			Name:          "search",
+			Description:   "Search the web.",
+			Parameters:    &loom.Schema{Type: "object", Properties: map[string]*loom.Schema{"q": {Type: "string", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}}, ID: "", Schema: "", PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
+			Billable:      false,
+			EndsToolPhase: false,
 		}},
 		ToolChoice: &loom.ToolChoice{Mode: loom.ToolChoiceSpecific, Name: "search"},
 		StructuredOutput: &loom.StructuredOutput{
-			Mode:   loom.StructuredOutputJSONSchema,
-			Name:   "result",
-			Schema: &loom.Schema{Type: "object"},
+			Mode:        loom.StructuredOutputJSONSchema,
+			Name:        "result",
+			Schema:      &loom.Schema{Type: "object", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
+			Description: "",
 		},
-		Reasoning: loom.Reasoning{Mode: loom.ReasoningModeEnabled},
+		Reasoning:      loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: ""},
+		Temperature:    nil,
+		TopP:           nil,
+		MaxTokens:      nil,
+		Stop:           nil,
+		ResponseFormat: "",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -152,14 +177,16 @@ func TestChatSendsDeclaredToolsAndStructuredOutput(t *testing.T) {
 // The streamed path has its own mapping, and the deltas have to reassemble into the same
 // answer the unary path would have produced.
 func TestStreamMapsDeltas(t *testing.T) {
+	t.Parallel()
+
 	var sent map[string]any
 	m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("read request: %v", err)
 		}
-		if err := jsonv2.Unmarshal(raw, &sent); err != nil {
-			t.Errorf("decode request %s: %v", raw, err)
+		if unmarshalErr := jsonv2.Unmarshal(raw, &sent); unmarshalErr != nil {
+			t.Errorf("decode request %s: %v", raw, unmarshalErr)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"model\":\"ep-2026\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"he\",\"reasoning_content\":\"th\"}}]}\n\n")
@@ -169,46 +196,35 @@ func TestStreamMapsDeltas(t *testing.T) {
 	})
 
 	stream, err := m.Stream(t.Context(), loom.ChatRequest{
-		Messages:  []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}}},
-		Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled},
+		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+		Tools:            nil,
+		ToolChoice:       nil,
+		Temperature:      nil,
+		TopP:             nil,
+		MaxTokens:        nil,
+		Stop:             nil,
+		ResponseFormat:   "",
+		StructuredOutput: nil,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = stream.Close() }()
 
-	var content, reasoning string
-	var calls []loom.ToolCallDelta
-	var finish loom.FinishReason
-	var usage *loom.Usage
-	for {
-		chunk, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		content += chunk.ContentDelta
-		reasoning += chunk.ReasoningContentDelta
-		calls = append(calls, chunk.ToolCallDeltas...)
-		if chunk.FinishReason != "" {
-			finish = chunk.FinishReason
-		}
-		if chunk.Usage != nil {
-			usage = chunk.Usage
-		}
+	got := drainStream(t, stream)
+	if got.content != "hello" || got.reasoning != "th" {
+		t.Fatalf("content/reasoning = %q/%q", got.content, got.reasoning)
 	}
-	if content != "hello" || reasoning != "th" {
-		t.Fatalf("content/reasoning = %q/%q", content, reasoning)
+	if got.finish != loom.FinishReasonToolCalls {
+		t.Fatalf("finish reason = %q", got.finish)
 	}
-	if finish != loom.FinishReasonToolCalls {
-		t.Fatalf("finish reason = %q", finish)
-	}
+	calls := got.calls
 	if len(calls) != 1 || calls[0].Index != 0 || calls[0].ID != "c1" ||
 		calls[0].Name != "lookup" || calls[0].Arguments != "{}" {
 		t.Fatalf("tool call deltas = %+v", calls)
 	}
+	usage := got.usage
 	if usage == nil || usage.PromptTokens != 1 || usage.CompletionTokens != 2 || usage.TotalTokens != 3 {
 		t.Fatalf("usage = %+v", usage)
 	}
@@ -220,4 +236,42 @@ func TestStreamMapsDeltas(t *testing.T) {
 	if options["include_usage"] != true {
 		t.Fatalf("stream_options = %#v", sent["stream_options"])
 	}
+}
+
+// drainedStream is what a stream reassembles into once every delta has been read.
+type drainedStream struct {
+	content   string
+	reasoning string
+	calls     []loom.ToolCallDelta
+	finish    loom.FinishReason
+	usage     *loom.Usage
+}
+
+// drainStream reads the stream to EOF, joining the deltas and keeping the last finish reason and usage.
+func drainStream(t *testing.T, stream loom.Stream) drainedStream {
+	t.Helper()
+	var reasoning strings.Builder
+	var content strings.Builder
+	var calls []loom.ToolCallDelta
+	var finish loom.FinishReason
+	var usage *loom.Usage
+	for {
+		chunk, recvErr := stream.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			break
+		}
+		if recvErr != nil {
+			t.Fatal(recvErr)
+		}
+		content.WriteString(chunk.ContentDelta)
+		reasoning.WriteString(chunk.ReasoningContentDelta)
+		calls = append(calls, chunk.ToolCallDeltas...)
+		if chunk.FinishReason != "" {
+			finish = chunk.FinishReason
+		}
+		if chunk.Usage != nil {
+			usage = chunk.Usage
+		}
+	}
+	return drainedStream{content: content.String(), reasoning: reasoning.String(), calls: calls, finish: finish, usage: usage}
 }

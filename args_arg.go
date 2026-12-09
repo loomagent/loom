@@ -108,7 +108,7 @@ type argsBuilder struct {
 }
 
 func newArgsBuilder() *argsBuilder {
-	return &argsBuilder{byName: make(map[string]*argSpec)}
+	return &argsBuilder{byName: make(map[string]*argSpec), order: nil, whole: nil}
 }
 
 func (b *argsBuilder) add(spec *argSpec) error {
@@ -143,17 +143,41 @@ func (v wholeValidator) declare(b *argsBuilder) error {
 	return nil
 }
 
-// formatPatterns holds a shape check for formats whose grammar is simple enough
-// to express as a regular expression. When a format has an entry and the author
-// did not set an explicit pattern, the contract projects both format and
-// pattern: format is what spec-compliant providers honour, pattern is what the
-// rest fall back to, and local validation enforces both. Authors set only the
-// format and get both.
-var formatPatterns = map[string]string{
-	"date":      `^\d{4}-\d{2}-\d{2}$`,
-	"time":      `^\d{2}:\d{2}:\d{2}(\.\d+)?(Z|z|[+-]\d{2}:\d{2})$`,
-	"date-time": `^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|z|[+-]\d{2}:\d{2})$`,
-	"uuid":      `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`,
+// Formats with a shape check of their own.
+const (
+	formatDate     = "date"
+	formatTime     = "time"
+	formatDateTime = "date-time"
+	formatUUID     = "uuid"
+)
+
+// Shape checks for formats whose grammar is simple enough to express as a regular
+// expression.
+const (
+	datePattern     = `^\d{4}-\d{2}-\d{2}$`
+	timePattern     = `^\d{2}:\d{2}:\d{2}(\.\d+)?(Z|z|[+-]\d{2}:\d{2})$`
+	dateTimePattern = `^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|z|[+-]\d{2}:\d{2})$`
+	uuidPattern     = `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
+)
+
+// formatPattern returns the shape check of a format, if it has one. When a format
+// has one and the author did not set an explicit pattern, the contract projects both
+// format and pattern: format is what spec-compliant providers honour, pattern is
+// what the rest fall back to, and local validation enforces both. Authors set only
+// the format and get both.
+func formatPattern(format string) (string, bool) {
+	switch format {
+	case formatDate:
+		return datePattern, true
+	case formatTime:
+		return timePattern, true
+	case formatDateTime:
+		return dateTimePattern, true
+	case formatUUID:
+		return uuidPattern, true
+	default:
+		return "", false
+	}
 }
 
 // notBlankPattern is the standard JSON Schema spelling of "not empty or whitespace":
@@ -163,7 +187,7 @@ const notBlankPattern = `\S`
 
 // String declares a string argument.
 func String(name string) *StringArg {
-	return &StringArg{Arg[string]{spec: &argSpec{name: name, kind: argKindString}}}
+	return &StringArg{Arg[string]{spec: &argSpec{name: name, kind: argKindString, description: "", required: false, enum: nil, format: "", pattern: "", notBlank: false, minLength: nil, maxLength: nil, minimum: nil, maximum: nil, exclusiveMinimum: nil, exclusiveMaximum: nil, minItems: nil, maxItems: nil, uniqueItems: false, examples: nil, validators: nil}}}
 }
 
 // Enum declares a string argument restricted to values.
@@ -177,22 +201,24 @@ func Enum(name string, values ...string) *StringArg {
 
 // Date declares a string argument holding an ISO 8601 calendar date
 // (YYYY-MM-DD). It is shorthand for Format("date").
-func Date(name string) *StringArg { return String(name).Format("date").Validate(validateCalendarDate) }
+func Date(name string) *StringArg {
+	return String(name).Format(formatDate).Validate(validateCalendarDate)
+}
 
 // Time declares a string argument holding an RFC 3339 full-time, offset included. It is
 // Format("time") plus the clock check the shape cannot make: impossible components, and a leap
 // second anywhere but 23:59:60 UTC, are refused.
-func Time(name string) *StringArg { return String(name).Format("time").Validate(validateClockTime) }
+func Time(name string) *StringArg { return String(name).Format(formatTime).Validate(validateClockTime) }
 
 // DateTime declares a string argument holding an RFC 3339 timestamp. It is
 // Format("date-time") plus the calendar and clock checks above.
 func DateTime(name string) *StringArg {
-	return String(name).Format("date-time").Validate(validateOffsetDateTime)
+	return String(name).Format(formatDateTime).Validate(validateOffsetDateTime)
 }
 
 // UUID declares a string argument holding a UUID. It is Format("uuid"), whose shape pattern is
 // the whole format: no version or variant is required.
-func UUID(name string) *StringArg { return String(name).Format("uuid") }
+func UUID(name string) *StringArg { return String(name).Format(formatUUID) }
 
 // StringArg declares and configures a string argument.
 type StringArg struct{ Arg[string] }
@@ -257,7 +283,7 @@ func (a *StringArg) NotBlank() *StringArg {
 // Validate registers a per-field check that runs after schema validation, only
 // when the model actually sent the argument. Return Invalid or InvalidOn to
 // report a model-facing problem; any other error is treated as an internal
-// failure. A single validator may report several problems with errors.Join.
+// failure. A single validator may report several problems with [errors.Join].
 func (a *StringArg) Validate(fn FieldValidator[string]) *StringArg {
 	a.spec.validators = append(a.spec.validators, func(ctx context.Context, raw jsontext.Value) error {
 		var value string
@@ -273,7 +299,7 @@ func (a *StringArg) Validate(fn FieldValidator[string]) *StringArg {
 // arguments that count things cannot be negative, and rejecting negatives in
 // the schema keeps that invariant in the Go type as well.
 func Uint(name string) *UintArg {
-	return &UintArg{Arg[uint64]{spec: &argSpec{name: name, kind: argKindUint}}}
+	return &UintArg{Arg[uint64]{spec: &argSpec{name: name, kind: argKindUint, description: "", required: false, enum: nil, format: "", pattern: "", notBlank: false, minLength: nil, maxLength: nil, minimum: nil, maximum: nil, exclusiveMinimum: nil, exclusiveMaximum: nil, minItems: nil, maxItems: nil, uniqueItems: false, examples: nil, validators: nil}}}
 }
 
 // UintArg declares and configures a non-negative integer argument.
@@ -337,7 +363,7 @@ func (a *UintArg) Validate(fn FieldValidator[uint64]) *UintArg {
 
 // Float declares a number argument.
 func Float(name string) *FloatArg {
-	return &FloatArg{Arg[float64]{spec: &argSpec{name: name, kind: argKindFloat}}}
+	return &FloatArg{Arg[float64]{spec: &argSpec{name: name, kind: argKindFloat, description: "", required: false, enum: nil, format: "", pattern: "", notBlank: false, minLength: nil, maxLength: nil, minimum: nil, maximum: nil, exclusiveMinimum: nil, exclusiveMaximum: nil, minItems: nil, maxItems: nil, uniqueItems: false, examples: nil, validators: nil}}}
 }
 
 // FloatArg declares and configures a number argument.
@@ -381,7 +407,7 @@ func (a *FloatArg) Validate(fn FieldValidator[float64]) *FloatArg {
 
 // Bool declares a boolean argument.
 func Bool(name string) *BoolArg {
-	return &BoolArg{Arg[bool]{spec: &argSpec{name: name, kind: argKindBool}}}
+	return &BoolArg{Arg[bool]{spec: &argSpec{name: name, kind: argKindBool, description: "", required: false, enum: nil, format: "", pattern: "", notBlank: false, minLength: nil, maxLength: nil, minimum: nil, maximum: nil, exclusiveMinimum: nil, exclusiveMaximum: nil, minItems: nil, maxItems: nil, uniqueItems: false, examples: nil, validators: nil}}}
 }
 
 // BoolArg declares and configures a boolean argument.
@@ -415,7 +441,7 @@ func (a *BoolArg) Validate(fn FieldValidator[bool]) *BoolArg {
 
 // Strings declares an array-of-strings argument.
 func Strings(name string) *StringsArg {
-	return &StringsArg{Arg[[]string]{spec: &argSpec{name: name, kind: argKindStrings}}}
+	return &StringsArg{Arg[[]string]{spec: &argSpec{name: name, kind: argKindStrings, description: "", required: false, enum: nil, format: "", pattern: "", notBlank: false, minLength: nil, maxLength: nil, minimum: nil, maximum: nil, exclusiveMinimum: nil, exclusiveMaximum: nil, minItems: nil, maxItems: nil, uniqueItems: false, examples: nil, validators: nil}}}
 }
 
 // StringsArg declares and configures an array-of-strings argument.

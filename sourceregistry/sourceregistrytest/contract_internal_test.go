@@ -11,10 +11,12 @@ import (
 // caller's evidence: a Store that writes through the pointer would otherwise mutate the
 // test's own fixtures and hide the damage.
 func TestCloneCandidatesCopiesTheEvidence(t *testing.T) {
+	t.Parallel()
+
 	at := time.Date(2026, 8, 17, 0, 0, 0, 0, time.UTC)
 	original := []sourceregistry.Candidate{{
 		Key:   "https://contract.example/a",
-		Input: sourceregistry.Input{Title: "a", PublishedDate: sourceregistry.PublishedDate{At: &at, Text: "17 Aug 2026"}},
+		Input: sourceregistry.Input{Title: "a", PublishedDate: sourceregistry.PublishedDate{At: &at, Text: "17 Aug 2026", Source: "", Confidence: ""}, URL: "", OriginalURL: "", Origin: "", Snippet: "", SearchDate: sourceregistry.DateEvidence{Text: "", Source: ""}, Summary: "", Tier: "", Discovery: sourceregistry.Discovery{TurnIndex: 0, Tool: "", Phase: "", Round: 0}, HasContent: false},
 	}}
 
 	cloned := cloneCandidates(original)
@@ -36,7 +38,7 @@ func TestCloneCandidatesCopiesTheEvidence(t *testing.T) {
 	}
 
 	// A candidate without a date clones without one.
-	plain := cloneCandidates([]sourceregistry.Candidate{{Key: "k"}})
+	plain := cloneCandidates([]sourceregistry.Candidate{{Key: "k", Input: sourceregistry.Input{URL: "", OriginalURL: "", Origin: "", Title: "", Snippet: "", SearchDate: sourceregistry.DateEvidence{Text: "", Source: ""}, PublishedDate: sourceregistry.PublishedDate{At: nil, Text: "", Source: "", Confidence: ""}, Summary: "", Tier: "", Discovery: sourceregistry.Discovery{TurnIndex: 0, Tool: "", Phase: "", Round: 0}, HasContent: false}}})
 	if plain[0].Input.PublishedDate.At != nil {
 		t.Fatalf("plain clone = %+v", plain[0])
 	}

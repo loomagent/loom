@@ -9,15 +9,18 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/openai/openai-go/v4"
+
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/deepseek"
-	"github.com/openai/openai-go/v4"
 )
 
 // This is the unmodified response captured from the dev AgentGuard request.
 const capturedContentRisk = `{"error":{"message":"Content Exists Risk (request_id: 6f0ff783-d275-4c95-913e-aa20f30a3d8d)","type":"invalid_request_error","param":null,"code":"invalid_request_error"}}`
 
 func Test_user_receives_content_risk_for_official_rejections(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name string
 		body string
@@ -28,6 +31,8 @@ func Test_user_receives_content_risk_for_official_rejections(t *testing.T) {
 	} {
 		for _, streaming := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, streaming), func(t *testing.T) {
+				t.Parallel()
+
 				synctest.Test(t, func(t *testing.T) {
 					// Given an official HTTP 400 content rejection, including its trace header.
 					model := rejectingModel(t, http.StatusBadRequest, tc.body)
@@ -52,6 +57,8 @@ func Test_user_receives_content_risk_for_official_rejections(t *testing.T) {
 }
 
 func Test_user_does_not_receive_content_risk_for_unrelated_failures(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -69,6 +76,8 @@ func Test_user_does_not_receive_content_risk_for_unrelated_failures(t *testing.T
 	} {
 		for _, streaming := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, streaming), func(t *testing.T) {
+				t.Parallel()
+
 				synctest.Test(t, func(t *testing.T) {
 					// Given a non-moderation response, even if it mentions the phrase.
 					model := rejectingModel(t, tc.status, tc.body)
@@ -101,7 +110,10 @@ func rejectingModel(t *testing.T, status int, body string) *deepseek.Model {
 	}))
 	model, err := deepseek.New(deepseek.Config{
 		APIKey: "fixture", ModelName: "fixture-model", BaseURL: "https://example.com", HTTPClient: server.Client(),
-		Retry: &loom.RetryConfig{Mode: loom.RetryModeFinite, MaxRetries: 2},
+		Retry:          &loom.RetryConfig{Mode: loom.RetryModeFinite, MaxRetries: 2, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}},
+		Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+		RequestHeaders: nil,
+		Capabilities:   nil,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -112,9 +124,16 @@ func rejectingModel(t *testing.T, status int, body string) *deepseek.Model {
 func callModel(t *testing.T, model loom.ChatModel, streaming bool) error {
 	t.Helper()
 	req := loom.ChatRequest{
-		Messages:       []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("classify this input as JSON")}}},
-		Reasoning:      loom.Reasoning{Mode: loom.ReasoningModeDisabled},
-		ResponseFormat: loom.ResponseFormatJSONObject,
+		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("classify this input as JSON")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+		ResponseFormat:   loom.ResponseFormatJSONObject,
+		Tools:            nil,
+		ToolChoice:       nil,
+		Temperature:      nil,
+		TopP:             nil,
+		MaxTokens:        nil,
+		Stop:             nil,
+		StructuredOutput: nil,
 	}
 	if !streaming {
 		_, err := model.Chat(t.Context(), req)

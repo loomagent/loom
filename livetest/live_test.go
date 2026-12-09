@@ -8,7 +8,7 @@
 // assistant turn it produced is accepted back by the same endpoint, and a declared structured
 // output survives validation. What varies by model, such as whether reasoning is streamed at
 // all, is logged rather than asserted.
-package livetest
+package livetest //nolint:testpackage // test-only directory: package livetest has no non-test files, so its name is what go list and go doc report
 
 import (
 	"context"
@@ -64,6 +64,8 @@ type liveBlock struct {
 // -run TestLiveProviders/openrouter selects one provider and
 // -run 'TestLiveProviders/<provider>/<model>' one model.
 func TestLiveProviders(t *testing.T) {
+	t.Parallel()
+
 	path := os.Getenv(liveEnvOverride)
 	if path == "" {
 		t.Skipf("live provider tests are skipped: set %s to the path of a filled-in configuration file (see live.env.example)", liveEnvOverride)
@@ -74,8 +76,12 @@ func TestLiveProviders(t *testing.T) {
 	}
 	for _, block := range blocks {
 		t.Run(block.Provider.String(), func(t *testing.T) {
+			t.Parallel()
+
 			for _, model := range block.Models {
 				t.Run(model, func(t *testing.T) {
+					t.Parallel()
+
 					exerciseModel(t, block, model)
 				})
 			}
@@ -87,17 +93,25 @@ func TestLiveProviders(t *testing.T) {
 // turn, that turn carried back into a second request, and a structured-output call.
 func exerciseModel(t *testing.T, block liveBlock, model string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), liveCallBudget)
+	ctx, cancel := context.WithTimeout(t.Context(), liveCallBudget)
 	defer cancel()
 	reasoning := loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: block.Effort}
 
 	// Capabilities stay undeclared so the request carries what this suite asks for rather than
 	// what a declaration would gate it to.
 	built, err := modelfactory.Build(modelfactory.Config{
-		Provider: block.Provider,
-		APIKey:   block.APIKey,
-		BaseURL:  block.BaseURL,
-		Model:    model,
+		Provider:       block.Provider,
+		APIKey:         block.APIKey,
+		BaseURL:        block.BaseURL,
+		Model:          model,
+		Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+		Retry:          nil,
+		Capabilities:   nil,
+		HTTPClient:     nil,
+		RequestHeaders: nil,
+		AttemptLimiter: nil,
+		QuotaKey:       "",
+		QuotaLabel:     "",
 	})
 	if err != nil {
 		t.Fatalf("build %s/%s: %v", block.Provider, model, err)
@@ -113,22 +127,28 @@ func exerciseModel(t *testing.T, block liveBlock, model string) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	base := []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart(livePrompt)}}}
+	base := []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart(livePrompt)}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}
 	request := loom.ChatRequest{
-		Messages:   base,
-		Tools:      tools,
-		ToolChoice: &loom.ToolChoice{Mode: loom.ToolChoiceAuto},
-		Reasoning:  reasoning,
+		Messages:         base,
+		Tools:            tools,
+		ToolChoice:       &loom.ToolChoice{Mode: loom.ToolChoiceAuto, Name: ""},
+		Reasoning:        reasoning,
+		Temperature:      nil,
+		TopP:             nil,
+		MaxTokens:        nil,
+		Stop:             nil,
+		ResponseFormat:   "",
+		StructuredOutput: nil,
 	}
 
 	// A streamed turn puts the whole incremental path to work: frames in, a tool call out.
 	var first *loom.ChatResponse
-	if _, err := loom.Run(ctx, func(ctx context.Context, writer loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+	if _, runErr := loom.Run(ctx, func(ctx context.Context, writer loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		var streamErr error
 		first, streamErr = loom.StreamLLMToStep(ctx, writer, "live", built, request)
 		return streamErr
-	}, loom.RunOptions{ConversationID: "live"}); err != nil {
-		t.Fatalf("stream a tool-calling turn: %v", err)
+	}, loom.RunOptions{ConversationID: "live", Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil}); runErr != nil {
+		t.Fatalf("stream a tool-calling turn: %v", runErr)
 	}
 	if first == nil || len(first.ToolCalls) == 0 {
 		t.Fatalf("the streamed turn called no tool; finish reason %q, content %q",
@@ -150,9 +170,9 @@ func exerciseModel(t *testing.T, block liveBlock, model string) {
 	// Carrying the assistant turn back is what a tool loop does every iteration, and the
 	// provider fields Loom preserves in it are exactly what the endpoint may require again.
 	carried := loom.AppendAssistantTurn(base, first, []loom.ToolExecResult{
-		{Call: call, Output: fmt.Sprintf(`{"echoed":%q}`, echo.Get(args))},
+		{Call: call, Output: fmt.Sprintf(`{"echoed":%q}`, echo.Get(args)), Err: nil},
 	})
-	second, err := built.Chat(ctx, loom.ChatRequest{Messages: carried, Tools: tools, Reasoning: reasoning})
+	second, err := built.Chat(ctx, loom.ChatRequest{Messages: carried, Tools: tools, Reasoning: reasoning, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
 	if err != nil {
 		t.Fatalf("the endpoint rejected the assistant turn carried back: %v", err)
 	}
@@ -161,7 +181,7 @@ func exerciseModel(t *testing.T, block liveBlock, model string) {
 	}
 	t.Logf("carried back: finish=%s content=%q", second.FinishReason, second.Content)
 
-	exerciseStructuredOutput(t, ctx, block, model, reasoning)
+	exerciseStructuredOutput(ctx, t, block, model, reasoning)
 }
 
 // exerciseJSONObjectPrompt runs the composition the README recommends where no schema field
@@ -177,7 +197,7 @@ func exerciseModel(t *testing.T, block liveBlock, model string) {
 // the error, and the schema — gets one chance to, and the attempts that were needed are logged
 // either way. Asserting "first attempt" would make this a coin flip on the model's mood, which
 // is exactly why the caller owns the retry in the first place.
-func exerciseStructuredOutput(t *testing.T, ctx context.Context, block liveBlock, model string, reasoning loom.Reasoning) {
+func exerciseStructuredOutput(ctx context.Context, t *testing.T, block liveBlock, model string, reasoning loom.Reasoning) {
 	t.Helper()
 	answer := loom.String("answer").Required().Desc("The numeric answer.").Example("17 × 23 = 391")
 	certain := loom.Bool("certain").Required().Desc("Whether you are certain of the answer.").Example(true)
@@ -194,29 +214,36 @@ func exerciseStructuredOutput(t *testing.T, ctx context.Context, block liveBlock
 	// carries no schema, so the prompt has to, while json_schema has to be accepted by the
 	// endpoint because the declaration said it would be.
 	built, err := modelfactory.Build(modelfactory.Config{
-		Provider:     block.Provider,
-		APIKey:       block.APIKey,
-		BaseURL:      block.BaseURL,
-		Model:        model,
-		Capabilities: &loom.ModelCapabilities{StructuredOutput: block.StructuredOutput},
+		Provider:       block.Provider,
+		APIKey:         block.APIKey,
+		BaseURL:        block.BaseURL,
+		Model:          model,
+		Capabilities:   &loom.ModelCapabilities{StructuredOutput: block.StructuredOutput, Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false},
+		Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+		Retry:          nil,
+		HTTPClient:     nil,
+		RequestHeaders: nil,
+		AttemptLimiter: nil,
+		QuotaKey:       "",
+		QuotaLabel:     "",
 	})
 	if err != nil {
 		t.Fatalf("build %s/%s for json_object: %v", block.Provider, model, err)
 	}
 
-	messages := []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("What is 17*23?")}}}
+	messages := []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("What is 17*23?")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}
 	attempts := jsonObjectPromptAttempts
 	if block.StructuredOutput == loom.StructuredOutputJSONObject {
 		// The provider refuses a json_object request whose prompt never asks for JSON, so the
 		// contract's own instruction leads.
-		messages = append([]loom.Message{{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart(contract.JSONObjectPrompt())}}}, messages...)
+		messages = append([]loom.Message{{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart(contract.JSONObjectPrompt())}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, messages...)
 	} else {
 		// The endpoint enforces the schema, so the first attempt is the assertion.
 		attempts = 1
 	}
 	for attempt := 1; attempt <= attempts; attempt++ {
 		args, response, callErr := loom.ChatStructuredArgs(ctx, "live.json_object", built,
-			loom.ChatRequest{Messages: messages, Reasoning: reasoning}, contract)
+			loom.ChatRequest{Messages: messages, Reasoning: reasoning, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}, contract)
 		if callErr == nil {
 			t.Logf("%s: attempt %d/%d satisfied the contract (model=%s)",
 				block.StructuredOutput, attempt, attempts, response.Model)
@@ -234,9 +261,9 @@ func exerciseStructuredOutput(t *testing.T, ctx context.Context, block liveBlock
 			break
 		}
 		messages = append(messages,
-			loom.Message{Role: loom.RoleAssistant, Parts: []loom.ContentPart{loom.TextPart(invalid.Content)}},
+			loom.Message{Role: loom.RoleAssistant, Parts: []loom.ContentPart{loom.TextPart(invalid.Content)}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
 			loom.Message{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart(fmt.Sprintf(
-				"Your previous output was rejected: %v\nReturn one JSON value matching:\n%s", callErr, schemaJSON))}})
+				"Your previous output was rejected: %v\nReturn one JSON value matching:\n%s", callErr, schemaJSON))}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""})
 	}
 	t.Errorf("%s: the contract was still unsatisfied after %d attempts", block.StructuredOutput, attempts)
 }
@@ -265,11 +292,12 @@ func loadLiveBlocks(path string) ([]liveBlock, error) {
 				name, strings.Join(providerNames(), ", "))
 		}
 		block := liveBlock{
-			Provider: provider,
-			BaseURL:  strings.TrimSpace(values[prefix+"_URL"]),
-			APIKey:   strings.TrimSpace(values[prefix+"_KEY"]),
-			Effort:   defaultEffort,
-			Models:   splitList(values[prefix+"_MODELS"]),
+			Provider:         provider,
+			BaseURL:          strings.TrimSpace(values[prefix+"_URL"]),
+			APIKey:           strings.TrimSpace(values[prefix+"_KEY"]),
+			Effort:           defaultEffort,
+			Models:           splitList(values[prefix+"_MODELS"]),
+			StructuredOutput: "",
 		}
 		block.StructuredOutput = loom.StructuredOutputJSONObject
 		if mode, declared := values[prefix+"_STRUCTURED_OUTPUT"]; declared {
@@ -281,6 +309,9 @@ func loadLiveBlocks(path string) ([]liveBlock, error) {
 				// the default
 			case loom.StructuredOutputJSONSchema:
 				block.StructuredOutput = loom.StructuredOutputJSONSchema
+			case loom.StructuredOutputNone:
+				return nil, fmt.Errorf("%s_STRUCTURED_OUTPUT is %q, want %q or %q",
+					prefix, mode, loom.StructuredOutputJSONObject, loom.StructuredOutputJSONSchema)
 			default:
 				return nil, fmt.Errorf("%s_STRUCTURED_OUTPUT is %q, want %q or %q",
 					prefix, mode, loom.StructuredOutputJSONObject, loom.StructuredOutputJSONSchema)

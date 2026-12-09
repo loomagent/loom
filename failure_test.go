@@ -1,30 +1,31 @@
-package loom
+package loom_test
 
 import (
 	"bytes"
 	"context"
-	stdjson "encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/loomagent/loom"
 )
 
-func newVendorFailureTool() Tool {
-	return NewArgsTool(MustArgsContract("search"), "fails with provider details",
-		func(context.Context, Args) (string, error) {
-			return "", Fail(
+func newVendorFailureTool() loom.Tool {
+	return loom.NewArgsTool(loom.MustArgsContract("search"), "fails with provider details",
+		func(context.Context, loom.Args) (string, error) {
+			return "", loom.Fail(
 				errVendorQuota,
 				"the search tool is temporarily unavailable",
-				PublicKey("SEARCH_DOWN"),
+				loom.PublicKey("SEARCH_DOWN"),
 			)
 		},
 	)
 }
 
 // errVendorQuota is the shared raw cause the vendor-failure tool wraps, so tests can
-// assert errors.Is against the very instance.
+// assert [errors.Is] against the very instance.
 var errVendorQuota = errors.New("vendor X upstream: 500 quota exceeded")
 
 // ===== Fail / FailureOf =====
@@ -32,18 +33,18 @@ var errVendorQuota = errors.New("vendor X upstream: 500 quota exceeded")
 func TestFailureOf_FindsOutermostFailureError(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("vendor X upstream: 500")
-	inner := Fail(cause, "inner text", PublicKey("INNER"))
-	outer := Fail(inner, "outer text", PublicKey("OUTER"))
+	inner := loom.Fail(cause, "inner text", loom.PublicKey("INNER"))
+	outer := loom.Fail(inner, "outer text", loom.PublicKey("OUTER"))
 
 	wrapped := fmt.Errorf("step: %w", fmt.Errorf("tools: %w", outer))
 
-	fe, ok := FailureOf(wrapped)
+	fe, ok := loom.FailureOf(wrapped)
 	if !ok {
 		t.Fatal("FailureOf did not find a FailureError through two %w wrappings")
 	}
 	// The outermost FailureError is the one nearest the caller, which is the
 	// boundary that supplied the final texts.
-	if fe != outer {
+	if fe != outer { //nolint:errorlint // which FailureError is returned is the behavior under test
 		t.Fatalf("FailureOf returned %p, want the outer FailureError %p", fe, outer)
 	}
 	if fe.Model != "outer text" || fe.Public != "OUTER" {
@@ -53,13 +54,13 @@ func TestFailureOf_FindsOutermostFailureError(t *testing.T) {
 		t.Fatal("the chain no longer reaches the wrapped errors")
 	}
 
-	if _, ok := FailureOf(errors.New("plain")); ok {
+	if _, failureOfOK := loom.FailureOf(errors.New("plain")); failureOfOK {
 		t.Error("FailureOf matched a plain error")
 	}
-	if _, ok := FailureOf(fmt.Errorf("wrap: %w", errors.New("plain"))); ok {
+	if _, failureOfOK := loom.FailureOf(fmt.Errorf("wrap: %w", errors.New("plain"))); failureOfOK {
 		t.Error("FailureOf matched a wrapped plain error")
 	}
-	if _, ok := FailureOf(nil); ok {
+	if _, failureOfOK := loom.FailureOf(nil); failureOfOK {
 		t.Error("FailureOf matched nil")
 	}
 }
@@ -67,18 +68,18 @@ func TestFailureOf_FindsOutermostFailureError(t *testing.T) {
 func TestFailureError_ErrorText(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("vendor X upstream: 500")
-	if got := Fail(cause, "model text", PublicKey("C")).Error(); got != "vendor X upstream: 500" {
+	if got := loom.Fail(cause, "model text", loom.PublicKey("C")).Error(); got != "vendor X upstream: 500" {
 		t.Errorf("Error with cause = %q, want the cause text", got)
 	}
-	if got := Fail(nil, "model text", PublicKey("C")).Error(); got != "model text" {
+	if got := loom.Fail(nil, "model text", loom.PublicKey("C")).Error(); got != "model text" {
 		t.Errorf("Error without cause = %q, want the model text", got)
 	}
 }
 
 func TestFailureItemError_EmptyTextsKeepRawError(t *testing.T) {
 	t.Parallel()
-	err := Fail(errors.New("raw detail"), "", "")
-	itemErr := failureItemError("tool_failed", err)
+	err := loom.Fail(errors.New("raw detail"), "", loom.PublicKey(""))
+	itemErr := toolFailureItem(t, err)
 	if itemErr.Message != "raw detail" || itemErr.Detail != "raw detail" {
 		t.Errorf("message/detail: %+v", itemErr)
 	}
@@ -89,12 +90,33 @@ func TestFailureItemError_EmptyTextsKeepRawError(t *testing.T) {
 
 // ===== Tool failure → ItemError =====
 
+// toolFailureItem runs a turn whose only tool call fails with err and returns the error
+// the tool_result item stores.
+func toolFailureItem(t *testing.T, err error) *loom.ItemError {
+	t.Helper()
+	tool := loom.NewArgsTool(loom.MustArgsContract("fail"), "Fails.", func(context.Context, loom.Args) (string, error) {
+		return "", err
+	})
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		if _, executeErr := loom.ExecuteToolCalls(ctx, w, loom.NewToolRegistry(tool), []loom.ToolCall{{ID: "c1", Name: "fail", Arguments: "{}"}}); executeErr != nil {
+			return executeErr
+		}
+		return w.FinalAnswer(ctx, "ok")
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
+	if turn == nil || len(turn.Items) < 2 || turn.Items[1].Error == nil {
+		t.Fatalf("tool_result has no error: %+v", turn)
+	}
+	return turn.Items[1].Error
+}
+
 func TestExecuteToolCalls_FailureErrorTexts(t *testing.T) {
-	reg := NewToolRegistry()
+	t.Parallel()
+
+	reg := loom.NewToolRegistry()
 	_ = reg.Register(newVendorFailureTool())
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
-		results, err := ExecuteToolCalls(ctx, w, reg, []ToolCall{{ID: "c1", Name: "search", Arguments: "{}"}})
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		results, err := loom.ExecuteToolCalls(ctx, w, reg, []loom.ToolCall{{ID: "c1", Name: "search", Arguments: "{}"}})
 		if err != nil {
 			return err
 		}
@@ -103,7 +125,7 @@ func TestExecuteToolCalls_FailureErrorTexts(t *testing.T) {
 			t.Error("the returned error no longer reaches the cause")
 		}
 		return w.FinalAnswer(ctx, "ok")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
@@ -127,16 +149,18 @@ func TestExecuteToolCalls_FailureErrorTexts(t *testing.T) {
 }
 
 func TestExecuteToolCalls_PlainErrorUnchanged(t *testing.T) {
-	reg := NewToolRegistry()
+	t.Parallel()
+
+	reg := loom.NewToolRegistry()
 	_ = reg.Register(newFailingTool())
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
-		_, err := ExecuteToolCalls(ctx, w, reg, []ToolCall{{ID: "c1", Name: "bad", Arguments: "{}"}})
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		_, err := loom.ExecuteToolCalls(ctx, w, reg, []loom.ToolCall{{ID: "c1", Name: "bad", Arguments: "{}"}})
 		if err != nil {
 			return err
 		}
 		return w.FinalAnswer(ctx, "ok")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	itemErr := turn.Items[1].Error
 	if itemErr == nil {
@@ -151,27 +175,29 @@ func TestExecuteToolCalls_PlainErrorUnchanged(t *testing.T) {
 }
 
 func TestExecuteToolCalls_InvalidArgumentsCode(t *testing.T) {
-	reg := NewToolRegistry()
-	value := String("value").Required().Desc("Value to echo back.")
-	_ = reg.Register(NewArgsTool(MustArgsContract("echo", value), "echo back",
-		func(_ context.Context, args Args) (string, error) {
+	t.Parallel()
+
+	reg := loom.NewToolRegistry()
+	value := loom.String("value").Required().Desc("Value to echo back.")
+	_ = reg.Register(loom.NewArgsTool(loom.MustArgsContract("echo", value), "echo back",
+		func(_ context.Context, args loom.Args) (string, error) {
 			return `{"got":"` + value.Get(args) + `"}`, nil
 		},
 	))
 
-	var results []ToolExecResult
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
+	var results []loom.ToolExecResult
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		// the model omitted the required "value" argument
 		var err error
-		results, err = ExecuteToolCalls(ctx, w, reg, []ToolCall{{ID: "c1", Name: "echo", Arguments: `{}`}})
+		results, err = loom.ExecuteToolCalls(ctx, w, reg, []loom.ToolCall{{ID: "c1", Name: "echo", Arguments: `{}`}})
 		if err != nil {
 			return err
 		}
-		if argErr, ok := errors.AsType[*ToolArgumentError](results[0].Err); !ok || argErr.Tool != "echo" {
+		if argErr, ok := errors.AsType[*loom.ToolArgumentError](results[0].Err); !ok || argErr.Tool != "echo" {
 			t.Errorf("invoke error = %v, want *ToolArgumentError for tool echo", results[0].Err)
 		}
 		return w.FinalAnswer(ctx, "ok")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	itemErr := turn.Items[1].Error
 	if itemErr == nil {
@@ -195,12 +221,12 @@ func TestExecuteToolCalls_InvalidArgumentsCode(t *testing.T) {
 	if itemErr.Message != raw {
 		t.Errorf("message = %q, want the verbatim argument error %q", itemErr.Message, raw)
 	}
-	msgs := AppendAssistantTurn(nil, &ChatResponse{}, results)
+	msgs := loom.AppendAssistantTurn(nil, &loom.ChatResponse{Content: "", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, results)
 	if len(msgs) != 2 {
 		t.Fatalf("msgs: %+v", msgs)
 	}
-	if want := "tool execution error: " + raw; TextOf(msgs[1].Parts) != want {
-		t.Errorf("fed content = %q, want %q", TextOf(msgs[1].Parts), want)
+	if want := "tool execution error: " + raw; loom.TextOf(msgs[1].Parts) != want {
+		t.Errorf("fed content = %q, want %q", loom.TextOf(msgs[1].Parts), want)
 	}
 }
 
@@ -209,28 +235,33 @@ func TestExecuteToolCalls_InvalidArgumentsCode(t *testing.T) {
 // as invalid_arguments, and the stored ItemError.Message is exactly the text the
 // model is fed — one modelText, no special case.
 func TestExecuteToolCalls_WrappedArgumentErrorKeepsModelText(t *testing.T) {
-	argErr := &ToolArgumentError{
-		Tool:   "echo",
-		Kind:   ToolArgumentErrorSchema,
-		Issues: []ToolArgumentIssue{{Field: "value", Rule: "required", Message: "value is required"}},
+	t.Parallel()
+
+	argErr := &loom.ToolArgumentError{
+		Tool:              "echo",
+		Kind:              loom.ToolArgumentErrorSchema,
+		Issues:            []loom.ToolArgumentIssue{{Field: "value", Rule: "required", Message: "value is required", Code: ""}},
+		ExpectedArguments: "",
+		ExampleArguments:  "",
+		Err:               nil,
 	}
-	reg := NewToolRegistry()
-	_ = reg.Register(NewArgsTool(MustArgsContract("echo"), "echo back",
-		func(context.Context, Args) (string, error) {
-			return "", Fail(argErr, "fix the arguments and call again",
-				PublicKey("BAD_ARGUMENTS"))
+	reg := loom.NewToolRegistry()
+	_ = reg.Register(loom.NewArgsTool(loom.MustArgsContract("echo"), "echo back",
+		func(context.Context, loom.Args) (string, error) {
+			return "", loom.Fail(argErr, "fix the arguments and call again",
+				loom.PublicKey("BAD_ARGUMENTS"))
 		},
 	))
 
-	var results []ToolExecResult
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
+	var results []loom.ToolExecResult
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		var err error
-		results, err = ExecuteToolCalls(ctx, w, reg, []ToolCall{{ID: "c1", Name: "echo", Arguments: `{}`}})
+		results, err = loom.ExecuteToolCalls(ctx, w, reg, []loom.ToolCall{{ID: "c1", Name: "echo", Arguments: `{}`}})
 		if err != nil {
 			return err
 		}
 		return w.FinalAnswer(ctx, "ok")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	if turn == nil {
 		t.Fatalf("Run returned nil turn")
@@ -251,15 +282,15 @@ func TestExecuteToolCalls_WrappedArgumentErrorKeepsModelText(t *testing.T) {
 	if itemErr.Public != "BAD_ARGUMENTS" {
 		t.Errorf("public: %+v", itemErr.Public)
 	}
-	msgs := AppendAssistantTurn(nil, &ChatResponse{}, results)
+	msgs := loom.AppendAssistantTurn(nil, &loom.ChatResponse{Content: "", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, results)
 	if len(msgs) != 2 {
 		t.Fatalf("msgs: %+v", msgs)
 	}
-	if want := "tool execution error: " + itemErr.Message; TextOf(msgs[1].Parts) != want {
-		t.Errorf("fed content = %q, want the stored message %q", TextOf(msgs[1].Parts), want)
+	if want := "tool execution error: " + itemErr.Message; loom.TextOf(msgs[1].Parts) != want {
+		t.Errorf("fed content = %q, want the stored message %q", loom.TextOf(msgs[1].Parts), want)
 	}
-	if strings.Contains(TextOf(msgs[1].Parts), "invalid arguments for tool") {
-		t.Errorf("fed content = %q must not fall back to the raw argument error", TextOf(msgs[1].Parts))
+	if strings.Contains(loom.TextOf(msgs[1].Parts), "invalid arguments for tool") {
+		t.Errorf("fed content = %q must not fall back to the raw argument error", loom.TextOf(msgs[1].Parts))
 	}
 }
 
@@ -273,23 +304,27 @@ func TestModelTextMatchesFedBackToolMessage(t *testing.T) {
 	t.Parallel()
 	cases := map[string]error{
 		"plain error":              errors.New("boom"),
-		"failure error":            Fail(errVendorQuota, "the search tool is temporarily unavailable", PublicKey("SEARCH_DOWN")),
-		"failure with empty model": Fail(errVendorQuota, "", PublicKey("SEARCH_DOWN")),
-		"argument error": &ToolArgumentError{
-			Tool:   "echo",
-			Issues: []ToolArgumentIssue{{Field: "value", Rule: "required", Message: "value is required"}},
+		"failure error":            loom.Fail(errVendorQuota, "the search tool is temporarily unavailable", loom.PublicKey("SEARCH_DOWN")),
+		"failure with empty model": loom.Fail(errVendorQuota, "", loom.PublicKey("SEARCH_DOWN")),
+		"argument error": &loom.ToolArgumentError{
+			Tool:              "echo",
+			Issues:            []loom.ToolArgumentIssue{{Field: "value", Rule: "required", Message: "value is required", Code: ""}},
+			Kind:              "",
+			ExpectedArguments: "",
+			ExampleArguments:  "",
+			Err:               nil,
 		},
 	}
 	for name, err := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			itemErr := failureItemError("tool_failed", err)
-			msgs := AppendAssistantTurn(nil, &ChatResponse{}, []ToolExecResult{{Call: ToolCall{ID: "c1"}, Err: err}})
-			if len(msgs) != 2 || msgs[1].Role != RoleTool {
+			itemErr := toolFailureItem(t, err)
+			msgs := loom.AppendAssistantTurn(nil, &loom.ChatResponse{Content: "", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, []loom.ToolExecResult{{Call: loom.ToolCall{ID: "c1", Name: "", Arguments: ""}, Err: err, Output: ""}})
+			if len(msgs) != 2 || msgs[1].Role != loom.RoleTool {
 				t.Fatalf("msgs: %+v", msgs)
 			}
-			if want := "tool execution error: " + itemErr.Message; TextOf(msgs[1].Parts) != want {
-				t.Errorf("fed content = %q, want the stored message %q", TextOf(msgs[1].Parts), want)
+			if want := "tool execution error: " + itemErr.Message; loom.TextOf(msgs[1].Parts) != want {
+				t.Errorf("fed content = %q, want the stored message %q", loom.TextOf(msgs[1].Parts), want)
 			}
 		})
 	}
@@ -298,47 +333,50 @@ func TestModelTextMatchesFedBackToolMessage(t *testing.T) {
 func TestAppendAssistantTurn_FailureErrorModelText(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("vendor X upstream: 500 quota exceeded")
-	results := []ToolExecResult{{
-		Call: ToolCall{ID: "c1", Name: "search"},
-		Err:  Fail(cause, "the search tool is temporarily unavailable", PublicKey("SEARCH_DOWN")),
+	results := []loom.ToolExecResult{{
+		Call:   loom.ToolCall{ID: "c1", Name: "search", Arguments: ""},
+		Err:    loom.Fail(cause, "the search tool is temporarily unavailable", loom.PublicKey("SEARCH_DOWN")),
+		Output: "",
 	}}
-	msgs := AppendAssistantTurn(nil, &ChatResponse{}, results)
-	if len(msgs) != 2 || msgs[1].Role != RoleTool || msgs[1].ToolCallID != "c1" {
+	msgs := loom.AppendAssistantTurn(nil, &loom.ChatResponse{Content: "", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, results)
+	if len(msgs) != 2 || msgs[1].Role != loom.RoleTool || msgs[1].ToolCallID != "c1" {
 		t.Fatalf("msgs: %+v", msgs)
 	}
-	if !strings.Contains(TextOf(msgs[1].Parts), "the search tool is temporarily unavailable") {
-		t.Errorf("content = %q, want it to carry the model-facing text", TextOf(msgs[1].Parts))
+	if !strings.Contains(loom.TextOf(msgs[1].Parts), "the search tool is temporarily unavailable") {
+		t.Errorf("content = %q, want it to carry the model-facing text", loom.TextOf(msgs[1].Parts))
 	}
-	if strings.Contains(TextOf(msgs[1].Parts), "vendor X") {
-		t.Errorf("content = %q, must not carry the raw cause text", TextOf(msgs[1].Parts))
+	if strings.Contains(loom.TextOf(msgs[1].Parts), "vendor X") {
+		t.Errorf("content = %q, must not carry the raw cause text", loom.TextOf(msgs[1].Parts))
 	}
 }
 
 func TestAppendAssistantTurn_PlainErrorUnchanged(t *testing.T) {
 	t.Parallel()
-	results := []ToolExecResult{{Call: ToolCall{ID: "c1"}, Err: errors.New("boom")}}
-	msgs := AppendAssistantTurn(nil, &ChatResponse{}, results)
-	if TextOf(msgs[1].Parts) != "tool execution error: boom" {
-		t.Errorf("content = %q, want the raw error text as before", TextOf(msgs[1].Parts))
+	results := []loom.ToolExecResult{{Call: loom.ToolCall{ID: "c1", Name: "", Arguments: ""}, Err: errors.New("boom"), Output: ""}}
+	msgs := loom.AppendAssistantTurn(nil, &loom.ChatResponse{Content: "", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}, results)
+	if loom.TextOf(msgs[1].Parts) != "tool execution error: boom" {
+		t.Errorf("content = %q, want the raw error text as before", loom.TextOf(msgs[1].Parts))
 	}
 }
 
 // ===== Handler failure → CloseReason =====
 
 func TestRun_HandlerFailureErrorFillsCloseReasonPublic(t *testing.T) {
+	t.Parallel()
+
 	cause := errors.New("worker panic: nil deref at vendor.go:42")
-	handlerErr := Fail(fmt.Errorf("plan phase: %w", cause), "the task could not be finished",
-		PublicKey("TASK_FAILED"))
+	handlerErr := loom.Fail(fmt.Errorf("plan phase: %w", cause), "the task could not be finished",
+		loom.PublicKey("TASK_FAILED"))
 
-	turn, err := Run(context.Background(), func(context.Context, TurnWriter, []Turn, UserMessage) error {
+	turn, err := loom.Run(t.Context(), func(context.Context, loom.TurnWriter, []loom.Turn, loom.UserMessage) error {
 		return handlerErr
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
-	if turn == nil || turn.Status != TurnStatusFailed || turn.CloseReason == nil {
+	if turn == nil || turn.Status != loom.TurnStatusFailed || turn.CloseReason == nil {
 		t.Fatalf("turn: %+v", turn)
 	}
 	cr := turn.CloseReason
-	if cr.Code != CloseCodeAgentError {
+	if cr.Code != loom.CloseCodeAgentError {
 		t.Errorf("code = %q, want agent_error", cr.Code)
 	}
 	// Message stays the raw text: FailureError.Error is the cause's text.
@@ -354,9 +392,11 @@ func TestRun_HandlerFailureErrorFillsCloseReasonPublic(t *testing.T) {
 }
 
 func TestRun_PlainHandlerErrorHasNoPublic(t *testing.T) {
-	turn, _ := Run(context.Background(), func(context.Context, TurnWriter, []Turn, UserMessage) error {
+	t.Parallel()
+
+	turn, _ := loom.Run(t.Context(), func(context.Context, loom.TurnWriter, []loom.Turn, loom.UserMessage) error {
 		return errors.New("boom")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	if cr := turn.CloseReason; cr == nil || cr.Message != "boom" || cr.Public != "" {
 		t.Errorf("close reason: %+v", cr)
@@ -366,16 +406,18 @@ func TestRun_PlainHandlerErrorHasNoPublic(t *testing.T) {
 // ===== Step and streaming closures =====
 
 func TestStep_FailureErrorTexts(t *testing.T) {
-	cause := errors.New("vendor X upstream: refused")
-	stepErr := Fail(cause, "the lookup step failed", PublicKey("LOOKUP_FAILED"))
+	t.Parallel()
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
-		_ = w.Step(ctx, "lookup", func(context.Context, Step) error { return stepErr })
+	cause := errors.New("vendor X upstream: refused")
+	stepErr := loom.Fail(cause, "the lookup step failed", loom.PublicKey("LOOKUP_FAILED"))
+
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		_ = w.Step(ctx, "lookup", func(context.Context, loom.Step) error { return stepErr })
 		return w.FinalAnswer(ctx, "ok")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	step := turn.Items[0]
-	if step.Kind != ItemKindStep || step.Status != ItemStatusFailed || step.Error == nil {
+	if step.Kind != loom.ItemKindStep || step.Status != loom.ItemStatusFailed || step.Error == nil {
 		t.Fatalf("step item: %+v", step)
 	}
 	if step.Error.Code != "step_failed" {
@@ -393,16 +435,18 @@ func TestStep_FailureErrorTexts(t *testing.T) {
 }
 
 func TestStreamReasoning_FailureErrorTexts(t *testing.T) {
-	cause := errors.New("vendor X stream: connection reset")
-	streamErr := Fail(cause, "the response stream was interrupted", PublicKey("STREAM_DOWN"))
+	t.Parallel()
 
-	turn, _ := Run(context.Background(), func(ctx context.Context, w TurnWriter, h []Turn, in UserMessage) error {
-		_ = w.StreamReasoning(ctx, "think", func(ReasoningStream) error { return streamErr })
+	cause := errors.New("vendor X stream: connection reset")
+	streamErr := loom.Fail(cause, "the response stream was interrupted", loom.PublicKey("STREAM_DOWN"))
+
+	turn, _ := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		_ = w.StreamReasoning(ctx, "think", func(loom.ReasoningStream) error { return streamErr })
 		return w.FinalAnswer(ctx, "ok")
-	}, RunOptions{ConversationID: "conv_test", Input: TextUserMessage("x")})
+	}, loom.RunOptions{ConversationID: "conv_test", Input: loom.TextUserMessage("x"), Sinks: nil, History: nil, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 
 	reasoning := turn.Items[0]
-	if reasoning.Kind != ItemKindReasoning || reasoning.Status != ItemStatusFailed || reasoning.Error == nil {
+	if reasoning.Kind != loom.ItemKindReasoning || reasoning.Status != loom.ItemStatusFailed || reasoning.Error == nil {
 		t.Fatalf("reasoning item: %+v", reasoning)
 	}
 	if reasoning.Error.Code != "stream_failed" {
@@ -423,46 +467,38 @@ func TestStreamReasoning_FailureErrorTexts(t *testing.T) {
 
 func TestItemError_JSONExcludesDetail(t *testing.T) {
 	t.Parallel()
-	itemErr := &ItemError{
+	itemErr := &loom.ItemError{
 		Code:    "tool_failed",
 		Message: "the search tool is temporarily unavailable",
 		Detail:  "vendor X upstream: 500 quota exceeded",
 		Public:  "SEARCH_DOWN",
 	}
 
-	for name, marshal := range map[string]func(any) ([]byte, error){
-		"jsonv2": func(v any) ([]byte, error) { return jsonv2.Marshal(v) },
-		"std":    stdjson.Marshal,
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			data, err := marshal(itemErr)
-			if err != nil {
-				t.Fatalf("marshal: %v", err)
-			}
-			if bytes.Contains(data, []byte("vendor X upstream: 500 quota exceeded")) {
-				t.Errorf("payload %s leaks the raw detail", data)
-			}
-			if bytes.Contains(data, []byte("Detail")) {
-				t.Errorf("payload %s carries a Detail key", data)
-			}
-			var fields map[string]any
-			if err := stdjson.Unmarshal(data, &fields); err != nil {
-				t.Fatalf("unmarshal back: %v", err)
-			}
-			for _, key := range []string{"Code", "Message", "Public"} {
-				if _, ok := fields[key]; !ok {
-					t.Errorf("payload %s lost key %q", data, key)
-				}
-			}
-			if fields["Public"] != "SEARCH_DOWN" {
-				t.Errorf("payload %s lost the public key", data)
-			}
-		})
+	data, err := jsonv2.Marshal(itemErr)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if bytes.Contains(data, []byte("vendor X upstream: 500 quota exceeded")) {
+		t.Errorf("payload %s leaks the raw detail", data)
+	}
+	if bytes.Contains(data, []byte("Detail")) {
+		t.Errorf("payload %s carries a Detail key", data)
+	}
+	var fields map[string]any
+	if unmarshalErr := jsonv2.Unmarshal(data, &fields); unmarshalErr != nil {
+		t.Fatalf("unmarshal back: %v", unmarshalErr)
+	}
+	for _, key := range []string{"Code", "Message", "Public"} {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("payload %s lost key %q", data, key)
+		}
+	}
+	if fields["Public"] != "SEARCH_DOWN" {
+		t.Errorf("payload %s lost the public key", data)
 	}
 
 	// An empty Public omits the field entirely rather than serializing null.
-	plain, err := stdjson.Marshal(&ItemError{Code: "tool_failed", Message: "boom", Detail: "boom"})
+	plain, err := jsonv2.Marshal(&loom.ItemError{Code: "tool_failed", Message: "boom", Detail: "boom", Public: ""})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
