@@ -249,18 +249,24 @@ func TestIntegerKeywordValuesMustBeWrittenAsIntegers(t *testing.T) {
 }
 
 func TestMarshalIsDeterministic(t *testing.T) {
-	s := schema.Schema{Type: "object", Properties: map[string]*schema.Schema{}}
+	t.Parallel()
+	nested := `{"type":"object","properties":{"x":{"type":"string"},"y":{"type":"string"},"z":{"type":"string"}}}`
+	var props []string
 	for _, name := range []string{"url", "topic", "extractRichness", "researchSubject", "a", "b", "c", "d"} {
-		s.Properties[name] = &schema.Schema{Type: "object", Properties: map[string]*schema.Schema{"x": {Type: "string"}, "y": {Type: "string"}, "z": {Type: "string"}}}
+		props = append(props, `"`+name+`":`+nested)
+	}
+	var s schema.Schema
+	if err := jsonv2.Unmarshal([]byte(`{"type":"object","properties":{`+strings.Join(props, ",")+`}}`), &s); err != nil {
+		t.Fatal(err)
 	}
 	first, err := jsonv2.Marshal(s)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range 50 {
-		again, err := jsonv2.Marshal(s)
-		if err != nil {
-			t.Fatal(err)
+		again, marshalErr := jsonv2.Marshal(s)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
 		}
 		if string(again) != string(first) {
 			t.Fatalf("schema serialization is not deterministic:\n%s\n%s", first, again)
