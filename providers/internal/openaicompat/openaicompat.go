@@ -32,15 +32,12 @@ import (
 
 // Tools translates declared tools into function tool parameters. A nil or empty
 // slice means "no tools", which the API expresses by omitting the field.
-func Tools(tools []*loom.ToolInfo) ([]openai.ChatCompletionToolUnionParam, error) {
+func Tools(tools []loom.ToolInfo) ([]openai.ChatCompletionToolUnionParam, error) {
 	if len(tools) == 0 {
 		return nil, nil
 	}
 	out := make([]openai.ChatCompletionToolUnionParam, 0, len(tools))
 	for _, t := range tools {
-		if t == nil {
-			continue
-		}
 		params := shared.FunctionParameters{"type": "object", "properties": map[string]any{}}
 		if t.Parameters != nil {
 			object, err := loom.StructuredSchemaObject(t.Parameters)

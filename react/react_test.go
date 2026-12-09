@@ -148,7 +148,7 @@ func modelCallContextConfig(t *testing.T, tc modelCallContextCase, model loom.Ch
 	}
 	if tc.reason == "step_limit" {
 		cfg.MaxSteps = 1
-		cfg.Tools = loom.NewToolRegistry(loom.NewArgsTool(loom.MustArgsContract("finalize_answer"), "lookup", func(context.Context, loom.Args) (string, error) { return "evidence", nil }))
+		cfg.Tools = loom.NewToolRegistry(loom.NewArgsTool(loom.MustArgsContract("finalize_answer"), "lookup", time.Minute, func(context.Context, loom.Args) (string, error) { return "evidence", nil }))
 	}
 	if tc.custom {
 		cfg.CallModel = func(ctx context.Context, w loom.Writer, _ react.State, purpose string, model loom.ChatModel, req loom.ChatRequest) (*loom.ChatResponse, error) {
@@ -429,7 +429,7 @@ func TestRunExecutesToolsAndFinishes(t *testing.T) {
 		{Content: "done", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
 	}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
 	text := loom.String("text").Required().Desc("Text to echo.")
-	tools := loom.NewToolRegistry(loom.NewArgsTool(loom.MustArgsContract("echo", text), "echo", func(_ context.Context, args loom.Args) (string, error) {
+	tools := loom.NewToolRegistry(loom.NewArgsTool(loom.MustArgsContract("echo", text), "echo", time.Minute, func(_ context.Context, args loom.Args) (string, error) {
 		return `{"text":"` + text.Get(args) + `"}`, nil
 	}))
 
@@ -460,7 +460,7 @@ func TestRunSoftLandingDisablesTools(t *testing.T) {
 		{ToolCalls: []loom.ToolCall{{ID: "call-1", Name: "echo", Arguments: `{}`}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
 		{Content: "landed", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
 	}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
-	tools := loom.NewToolRegistry(loom.NewArgsTool(loom.MustArgsContract("echo"), "echo", func(context.Context, loom.Args) (string, error) { return "ok", nil }))
+	tools := loom.NewToolRegistry(loom.NewArgsTool(loom.MustArgsContract("echo"), "echo", time.Minute, func(context.Context, loom.Args) (string, error) { return "ok", nil }))
 
 	var result *react.Result
 	_, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
@@ -486,7 +486,7 @@ func TestRunSoftLandsBeforeDeadlineReserve(t *testing.T) {
 	t.Parallel()
 
 	model := &scriptedModel{responses: []*loom.ChatResponse{{Content: "landed", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
-	tools := loom.NewToolRegistry(loom.NewArgsTool(loom.MustArgsContract("echo"), "echo", func(context.Context, loom.Args) (string, error) { return "ok", nil }))
+	tools := loom.NewToolRegistry(loom.NewArgsTool(loom.MustArgsContract("echo"), "echo", time.Minute, func(context.Context, loom.Args) (string, error) { return "ok", nil }))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 
@@ -584,7 +584,7 @@ func TestRunEnforcesPerToolLimitWithinOneResponse(t *testing.T) {
 	invocations := 0
 	tools := loom.NewToolRegistry(loom.NewArgsTool(loom.MustArgsContract("echo",
 		loom.Uint("n").Required().Desc("Number to echo."),
-	), "echo", func(context.Context, loom.Args) (string, error) {
+	), "echo", time.Minute, func(context.Context, loom.Args) (string, error) {
 		invocations++
 		return "ok", nil
 	}, loom.WithBillable()))

@@ -2,8 +2,14 @@ package loom
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"regexp"
+	"slices"
+	"time"
+	"unicode/utf8"
 )
 
 const maxToolNameLength = 64
@@ -57,87 +63,317 @@ type ToolInfo struct {
 	EndsToolPhase bool
 }
 
-// Tool is one callable tool.
-//
-// A typical react loop:
-//  1. expose the tool metadata, Tool.Info, to the model through ChatRequest.Tools
-//  2. the model returns ChatResponse.ToolCalls, or Chunk.ToolCallDeltas to assemble
-//  3. find the Tool with ToolRegistry.Lookup(call.Name) and run
-//     Tool.Invoke(call.Arguments)
-//  4. wrap the returned JSON string in
-//     Message{Role: RoleTool, ToolCallID: call.ID, Parts: []ContentPart{TextPart(result)}}
-//     and append it to the history for the next round
-//
-// Loom deliberately ships no high-level node that runs this loop. The agent writes
-// the loop; the framework supplies the atomic pieces.
-type Tool interface {
-	// Info returns the tool's metadata. Repeated calls on one Tool should return
-	// logically equivalent results: ctx may affect them, but they should not change
-	// often.
-	Info(ctx context.Context) (*ToolInfo, error)
+// DefaultMaxToolOutputBytes is the size above which a successful tool result is
+// replaced by a truncation notice, unless the tool sets its own limit with
+// [WithMaxOutputBytes]. A single oversized result would otherwise fill the
+// model's context window on its own.
+const DefaultMaxToolOutputBytes = 48 << 10
 
-	// Invoke runs the tool.
-	//
-	// argumentsJSON is the argument JSON the model produced. It may be invalid, and
-	// the tool validates it. The return value is the tool result fed back to the
-	// model as a JSON string of any structure, which the model reads as text.
-	//
-	// Errors: a tool that fails returns err, and the caller decides whether to feed
-	// err.Error() back to the model as the result, letting it choose another tool,
-	// retry, or give up. Invoke itself does not turn an error into a result; that is
-	// the agent layer's job.
-	Invoke(ctx context.Context, argumentsJSON string) (string, error)
+// truncatedPreviewBytes bounds the head of the original output that a truncation
+// notice carries, so the model can still tell what kind of result it was.
+const truncatedPreviewBytes = 1 << 10
+
+// ErrToolTimeout matches, through [errors.Is], every [ToolTimeoutError].
+var ErrToolTimeout = errors.New("loom: tool call timed out")
+
+// ToolTimeoutError reports that one tool call ran past the tool's own per-call
+// timeout and was stopped. Only that call ends: [ExecuteToolCalls] and
+// [RunToolByName] record it as a tool result with ItemError.Code "tool_timeout",
+// so the model reads the error text and carries on.
+//
+// It is deliberately not a cancellation: it does not match
+// [context.DeadlineExceeded] and [IsCancelError] reports false, because the turn
+// itself is still running.
+type ToolTimeoutError struct {
+	// Tool is the name of the tool whose call timed out.
+	Tool string
+	// Timeout is the tool's per-call limit, as declared at construction.
+	Timeout time.Duration
 }
 
-type invokeFunc func(ctx context.Context, argumentsJSON string) (string, error)
+// Error returns the model-facing text: what happened and what the model can do next.
+func (e *ToolTimeoutError) Error() string {
+	return fmt.Sprintf("tool %q did not finish within its per-call limit of %s and was stopped. "+
+		"Try again with different arguments, use another tool, or continue with the information you already have.", e.Tool, e.Timeout)
+}
 
-type ToolOption func(*ToolInfo)
+// Is reports whether target is [ErrToolTimeout].
+func (*ToolTimeoutError) Is(target error) bool { return target == ErrToolTimeout }
+
+// InvokeFunc runs one tool call. argumentsJSON is the argument JSON the model
+// produced; it may be invalid, and the function validates it. The returned string
+// is the tool result fed back to the model.
+//
+// ctx carries the tool's per-call timeout, and the function must return promptly
+// once ctx is done: loom never abandons a running call on a separate goroutine.
+type InvokeFunc func(ctx context.Context, argumentsJSON string) (string, error)
+
+// ToolMiddleware wraps a tool's invocation. It receives the next InvokeFunc in the
+// chain and returns the one to call instead. A middleware may run code around next,
+// rewrite its arguments, result, or error, or short-circuit without calling next at
+// all, for example to answer a repeated call from a cache.
+//
+// Middleware runs inside the per-call timeout: the ctx it receives already carries
+// the deadline, so a middleware that blocks is bounded by the same limit as the
+// tool. Results it returns are truncated like any other.
+//
+// The function itself runs when a tool is built — by [NewTool], [NewArgsTool], or
+// [Tool.With] — not on every call, so state it allocates is per Tool and shared by
+// that Tool's concurrent calls.
+type ToolMiddleware func(next InvokeFunc) InvokeFunc
+
+// Tool is one callable tool: its model-facing metadata, its per-call timeout, and
+// its invocation.
+//
+// A Tool is built only with [NewTool] or [NewArgsTool], both of which require a
+// positive timeout, so every tool loom runs has a per-call limit by construction.
+// A Tool is immutable and safe for concurrent use; [Tool.With] returns a decorated
+// copy. The zero Tool is not usable: it cannot be registered and its Invoke fails.
+//
+// A typical react loop:
+//  1. expose the tool metadata, [ToolRegistry.InfoList], to the model through
+//     ChatRequest.Tools
+//  2. the model returns ChatResponse.ToolCalls, or Chunk.ToolCallDeltas to assemble
+//  3. run them with [ExecuteToolCalls], which finds each Tool with
+//     [ToolRegistry.Lookup] and calls [Tool.Invoke]
+//  4. append the results to the history for the next round with
+//     [AppendAssistantTurn]
+//
+// The react package runs this loop; loom itself only supplies the atomic pieces.
+type Tool struct {
+	name       string
+	parameters *Schema
+	timeout    time.Duration
+	invoke     InvokeFunc
+	// chain is invoke wrapped in the configured middleware, built once per Tool.
+	chain InvokeFunc
+	cfg   toolConfig
+}
+
+// toolConfig is the part of a Tool that options may change. Name and timeout live
+// outside it, so no option, including one a caller writes, can touch them.
+type toolConfig struct {
+	description    string
+	middleware     []ToolMiddleware
+	maxOutputBytes int
+	billable       bool
+	endsToolPhase  bool
+}
+
+// NewTool builds a tool over a raw-JSON handler. Prefer [NewArgsTool], which
+// validates the arguments against a declared contract before the handler runs;
+// NewTool is for hosts that bring their own argument contract.
+//
+// name must satisfy [ValidateToolName]. params is the argument JSON Schema; nil
+// means no arguments. It is copied, so later changes to params do not reach the
+// tool. timeout is the per-call limit, enforced by [Tool.Invoke]; see there for
+// its exact semantics.
+//
+// NewTool panics when name is invalid, timeout is not positive, invoke is nil, or
+// the options mark a phase-ending tool billable, so a configuration mistake
+// surfaces at startup.
+func NewTool(name, description string, params *Schema, timeout time.Duration, invoke InvokeFunc, opts ...ToolOption) *Tool {
+	if err := ValidateToolName(name); err != nil {
+		panic(fmt.Sprintf("loom: NewTool: invalid tool name %q: %v", name, err))
+	}
+	if timeout <= 0 {
+		panic(fmt.Sprintf("loom: NewTool: tool %q must declare a positive per-call timeout, got %s", name, timeout))
+	}
+	if invoke == nil {
+		panic(fmt.Sprintf("loom: NewTool: tool %q invoke function is nil", name))
+	}
+	t := &Tool{
+		name:       name,
+		parameters: cloneSchema(params),
+		timeout:    timeout,
+		invoke:     invoke,
+		chain:      invoke,
+		cfg: toolConfig{
+			description:    description,
+			middleware:     nil,
+			maxOutputBytes: DefaultMaxToolOutputBytes,
+			billable:       false,
+			endsToolPhase:  false,
+		},
+	}
+	t.apply(opts)
+	return t
+}
+
+// apply applies opts to t, validates the result, and rebuilds the middleware chain.
+func (t *Tool) apply(opts []ToolOption) {
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&t.cfg)
+		}
+	}
+	// The phase must always be endable, so a phase-ending tool can never be
+	// billable: a budget could otherwise withhold the only exit.
+	if t.cfg.endsToolPhase && t.cfg.billable {
+		panic(fmt.Sprintf("loom: phase-ending tool %q cannot be billable", t.name))
+	}
+	chain := t.invoke
+	for _, mw := range slices.Backward(t.cfg.middleware) {
+		chain = mw(chain)
+		if chain == nil {
+			panic(fmt.Sprintf("loom: middleware of tool %q returned a nil InvokeFunc", t.name))
+		}
+	}
+	t.chain = chain
+}
+
+// built reports whether t came from NewTool or NewArgsTool.
+func (t *Tool) built() bool {
+	return t != nil && t.chain != nil
+}
+
+// errToolNotBuilt is returned for a Tool that did not come from a constructor.
+var errToolNotBuilt = errors.New("loom: tool was not built with NewTool or NewArgsTool")
+
+// Name returns the tool's name, which [Tool.With] never changes.
+func (t *Tool) Name() string { return t.name }
+
+// Info returns the tool's model-facing metadata. The result is a copy: Parameters
+// is deep-copied, so callers may modify it freely.
+func (t *Tool) Info() ToolInfo {
+	return ToolInfo{
+		Name:          t.name,
+		Description:   t.cfg.description,
+		Parameters:    cloneSchema(t.parameters),
+		Billable:      t.cfg.billable,
+		EndsToolPhase: t.cfg.endsToolPhase,
+	}
+}
+
+// Timeout returns the tool's per-call limit, which [Tool.With] never changes.
+func (t *Tool) Timeout() time.Duration { return t.timeout }
+
+// Invoke runs one call of the tool.
+//
+// argumentsJSON is the argument JSON the model produced. The result is the tool
+// output fed back to the model. Invoke does not turn an error into a result; the
+// agent layer does, as [ExecuteToolCalls] does with ItemError.
+//
+// Every call runs under [context.WithTimeout] with the tool's timeout, and so does
+// its middleware. When that limit, and only that limit, expires — ctx itself is
+// still live and the call's own context reports [context.DeadlineExceeded] —
+// Invoke returns a [*ToolTimeoutError] and discards the output. When ctx itself
+// ends, the handler's output and error are returned unchanged, so a cancelled turn
+// is never mistaken for a slow tool.
+//
+// The limit takes effect through ctx: a handler must honor ctx and return once it
+// is done. loom deliberately does not run the handler on a separate goroutine and
+// return without it, because an abandoned call would keep running its side
+// effects after the turn that started it has ended.
+//
+// A successful output longer than the tool's output limit
+// ([DefaultMaxToolOutputBytes] unless set with [WithMaxOutputBytes]) is replaced by
+// a JSON notice:
+//
+//	{"truncated":true,"bytes":N,"limit":L,"preview":"..."}
+//
+// where bytes is the original length, limit the tool's output limit, and preview
+// the original output's first 1 KiB, or limit bytes if smaller, cut back to a
+// whole UTF-8 character. The notice holds no natural-language text to localize; a
+// host can rewrite it with react's TransformToolResults. The output that
+// accompanies an error is never truncated.
+func (t *Tool) Invoke(ctx context.Context, argumentsJSON string) (string, error) {
+	if !t.built() {
+		return "", errToolNotBuilt
+	}
+	callCtx, cancel := context.WithTimeout(ctx, t.timeout)
+	defer cancel()
+	output, err := t.chain(callCtx, argumentsJSON)
+	if ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		return "", &ToolTimeoutError{Tool: t.name, Timeout: t.timeout}
+	}
+	if err == nil && len(output) > t.cfg.maxOutputBytes {
+		output = truncationNotice(output, t.cfg.maxOutputBytes)
+	}
+	return output, err
+}
+
+// With returns a copy of t with opts applied on top of its current options; t
+// itself is unchanged. The name and the timeout cannot be changed: they are the
+// tool's identity and its contract with whoever bounds the turn. With panics on
+// a Tool not built by NewTool or NewArgsTool, and on the same option mistakes as
+// NewTool.
+func (t *Tool) With(opts ...ToolOption) *Tool {
+	if !t.built() {
+		panic(errToolNotBuilt.Error())
+	}
+	copied := *t
+	// Clip so an appended middleware never lands in t's backing array.
+	copied.cfg.middleware = slices.Clip(t.cfg.middleware)
+	copied.apply(opts)
+	return &copied
+}
+
+// truncatedToolOutput is the notice that replaces an oversized tool result.
+type truncatedToolOutput struct {
+	Truncated bool   `json:"truncated"`
+	Bytes     int    `json:"bytes"`
+	Limit     int    `json:"limit"`
+	Preview   string `json:"preview"`
+}
+
+// truncationNotice builds the notice for output, which is longer than limit.
+func truncationNotice(output string, limit int) string {
+	cut := min(truncatedPreviewBytes, limit)
+	// Back off to the start of the rune the cut falls in. A valid UTF-8 rune is at
+	// most utf8.UTFMax bytes, so this never drops more than one character; invalid
+	// bytes are left for the encoder to replace.
+	for back := 0; back < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(output[cut]); back++ {
+		cut--
+	}
+	notice := truncatedToolOutput{Truncated: true, Bytes: len(output), Limit: limit, Preview: output[:cut]}
+	data, err := jsonv2.Marshal(notice, jsontext.AllowInvalidUTF8(true))
+	if err != nil {
+		// Unreachable: the notice holds only numbers and a string the encoder accepts.
+		return fmt.Sprintf(`{"truncated":true,"bytes":%d,"limit":%d,"preview":""}`, len(output), limit)
+	}
+	return string(data)
+}
+
+// ToolOption configures a tool at [NewTool], [NewArgsTool], or [Tool.With].
+type ToolOption func(*toolConfig)
 
 // WithEndsToolPhase marks a tool as ending the tool phase. The name is the caller's: the
 // framework has no phase enum, and a caller that wants a different name writes a different tool.
 func WithEndsToolPhase() ToolOption {
-	return func(info *ToolInfo) {
-		info.EndsToolPhase = true
-	}
+	return func(c *toolConfig) { c.endsToolPhase = true }
 }
 
 // WithBillable marks a paid third-party tool that consumes business tool budgets.
 // Only the host registering the tool may grant this classification.
 func WithBillable() ToolOption {
-	return func(info *ToolInfo) { info.Billable = true }
+	return func(c *toolConfig) { c.billable = true }
 }
 
-func newTool(name, description string, params *Schema, fn invokeFunc, opts ...ToolOption) Tool {
-	info := &ToolInfo{Name: name, Description: description, Parameters: params, Billable: false, EndsToolPhase: false}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(info)
-		}
-	}
-	return &funcTool{
-		info: info,
-		fn:   fn,
-	}
+// WithDescription replaces the model-facing description. There is deliberately no
+// option to rename a tool: the name is its identity in budgets, limits, and history.
+func WithDescription(description string) ToolOption {
+	return func(c *toolConfig) { c.description = description }
 }
 
-type funcTool struct {
-	info *ToolInfo
-	fn   invokeFunc
+// WithMiddleware adds mw around the tool's invocation. Middleware added earlier
+// wraps middleware added later, including across [Tool.With] calls, so the first
+// one added is the outermost and sees a call first. See [ToolMiddleware] for what a
+// middleware may do. WithMiddleware panics when mw is nil.
+func WithMiddleware(mw ToolMiddleware) ToolOption {
+	if mw == nil {
+		panic("loom: WithMiddleware: middleware is nil")
+	}
+	return func(c *toolConfig) { c.middleware = append(c.middleware, mw) }
 }
 
-func (t *funcTool) Info(context.Context) (*ToolInfo, error) {
-	if t.info == nil {
-		return nil, nil //nolint:nilnil // a tool built without metadata reports none, as before
+// WithMaxOutputBytes overrides [DefaultMaxToolOutputBytes] for one tool. It panics
+// when n is not positive.
+func WithMaxOutputBytes(n int) ToolOption {
+	if n <= 0 {
+		panic(fmt.Sprintf("loom: WithMaxOutputBytes: limit must be positive, got %d", n))
 	}
-	info := *t.info
-	if info.Parameters != nil {
-		info.Parameters = cloneSchema(info.Parameters)
-	}
-	return &info, nil
-}
-
-func (t *funcTool) Invoke(ctx context.Context, argumentsJSON string) (string, error) {
-	return t.fn(ctx, argumentsJSON)
+	return func(c *toolConfig) { c.maxOutputBytes = n }
 }
 
 // ToolCall is one tool call the model requested, from a non-streaming response or
@@ -191,16 +427,17 @@ type ToolChoice struct {
 
 // ToolRegistry manages a set of tools by name, and is usually where the
 // ChatRequest.Tools list comes from. It also lets the agent find the Tool to run for
-// each entry of ChatResponse.ToolCalls through Lookup.
+// each entry of ChatResponse.ToolCalls through Lookup. The zero ToolRegistry is an
+// empty registry ready for Register.
 type ToolRegistry struct {
-	tools map[string]Tool
+	tools map[string]*Tool
 	order []string
 }
 
 // NewToolRegistry builds a registry and registers the given tools. It panics on
 // failure, so a configuration mistake surfaces at startup.
-func NewToolRegistry(tools ...Tool) *ToolRegistry {
-	r := &ToolRegistry{tools: map[string]Tool{}, order: nil}
+func NewToolRegistry(tools ...*Tool) *ToolRegistry {
+	r := &ToolRegistry{tools: map[string]*Tool{}, order: nil}
 	for _, t := range tools {
 		if err := r.Register(t); err != nil {
 			panic(fmt.Sprintf("loom: NewToolRegistry: %v", err))
@@ -227,66 +464,50 @@ func (r *ToolRegistry) Subset(names []string) (*ToolRegistry, error) {
 	return out, nil
 }
 
-// Register adds one tool; a duplicate name is an error. The tool's Name comes from
-// Info, which is called once here with [context.Background]().
-//
-//nolint:contextcheck,nolintlint // registration reads Info with context.Background(), as documented; contextcheck honors this on the declaration, not the call sites
-func (r *ToolRegistry) Register(t Tool) error {
+// Register adds one tool. A nil tool, a Tool not built by NewTool or NewArgsTool,
+// and a duplicate name are errors.
+func (r *ToolRegistry) Register(t *Tool) error {
 	if t == nil {
-		return fmt.Errorf("loom: tool must not be nil")
+		return errors.New("loom: tool must not be nil")
 	}
-	info, err := t.Info(context.Background())
-	if err != nil {
-		return fmt.Errorf("loom: Tool.Info failed: %w", err)
-	}
-	if info == nil {
-		return fmt.Errorf("loom: Tool.Info returned nil")
-	}
-	if validateToolNameErr := ValidateToolName(info.Name); validateToolNameErr != nil {
-		return fmt.Errorf("loom: invalid tool name %q: %w", info.Name, validateToolNameErr)
-	}
-	// The phase must always be endable, so a phase-ending tool can never be
-	// billable: a budget could otherwise withhold the only exit.
-	if info.EndsToolPhase && info.Billable {
-		return fmt.Errorf("loom: phase-ending tool %q cannot be billable", info.Name)
+	if !t.built() {
+		return errToolNotBuilt
 	}
 	if r.tools == nil {
-		r.tools = make(map[string]Tool)
+		r.tools = make(map[string]*Tool)
 	}
-	if _, exists := r.tools[info.Name]; exists {
-		return fmt.Errorf("loom: tool %q is already registered", info.Name)
+	if _, exists := r.tools[t.name]; exists {
+		return fmt.Errorf("loom: tool %q is already registered", t.name)
 	}
-	r.tools[info.Name] = t
-	r.order = append(r.order, info.Name)
+	r.tools[t.name] = t
+	r.order = append(r.order, t.name)
 	return nil
 }
 
 // Lookup finds the tool with the given name.
-func (r *ToolRegistry) Lookup(name string) (Tool, bool) {
+func (r *ToolRegistry) Lookup(name string) (*Tool, bool) {
 	t, ok := r.tools[name]
 	return t, ok
 }
 
-// InfoList collects every tool's ToolInfo in registration order. An error from any
-// Tool.Info stops the walk and is returned.
-func (r *ToolRegistry) InfoList(ctx context.Context) ([]*ToolInfo, error) {
-	out := make([]*ToolInfo, 0, len(r.order))
+// InfoList returns every tool's [Tool.Info] in registration order.
+func (r *ToolRegistry) InfoList() []ToolInfo {
+	out := make([]ToolInfo, 0, len(r.order))
 	for _, name := range r.order {
-		t := r.tools[name]
-		if t == nil {
-			continue // unreachable: order and tools are maintained together
-		}
-		info, err := t.Info(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("loom: tool %q Info: %w", name, err)
-		}
-		if info == nil {
-			return nil, fmt.Errorf("loom: tool %q Info returned nil", name)
-		}
-		if info.Name != name {
-			return nil, fmt.Errorf("loom: tool registered as %q now reports the name %q", name, info.Name)
-		}
-		out = append(out, info)
+		out = append(out, r.tools[name].Info())
 	}
-	return out, nil
+	return out
+}
+
+// MaxTimeout returns the longest per-call timeout among the registered tools, or
+// zero for an empty registry. A host that cancels stuck turns with [ErrStalled]
+// must use a stall window longer than this: otherwise a slow call is still within
+// its own limit when the whole turn is declared stalled, and the model never gets
+// the chance to continue after a [ToolTimeoutError].
+func (r *ToolRegistry) MaxTimeout() time.Duration {
+	var longest time.Duration
+	for _, t := range r.tools {
+		longest = max(longest, t.timeout)
+	}
+	return longest
 }

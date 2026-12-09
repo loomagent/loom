@@ -88,6 +88,11 @@ func main() {
 工具名通常是包级常量。`ValidateToolName` 和 `NewArgsContract` 要求 1–64 个字符且
 匹配 `^[a-z][a-z0-9_]{0,63}$`;`ToolRegistry.Register` 施加同样的校验,并拒绝重名。
 
+每个工具都必须声明单次调用上限:`NewArgsTool` 和接收原始 JSON 的 `NewTool` 把它作为
+必填参数,非正数直接 panic。`loom.Tool` 是字段全部私有的结构体,只能由构造函数得到,
+上限由 `Tool.Invoke` 自己执行——无论走哪条路调用工具,包括宿主调度器直接调 `Invoke`,
+都受它约束。详见[单次调用上限](#单次调用上限)。
+
 一份契约一次性绑定 schema、编译好的校验器和错误契约,并且不可变、可并发调用;
 只编译一次也避免了每次调用都重建 schema。参数在句柄读取之前一直保持原始 JSON,
 所以整数能保住完整的 64 位范围,而不会先经过 float64 被取整。
@@ -98,6 +103,44 @@ func main() {
 
 工具契约也覆盖交互的另一个方向——模型作为结构化输出返回的那个对象。
 [工具契约](#工具契约) 用同一套类型化句柄同时声明两者。
+
+### 单次调用上限
+
+工具卡住只结束它自己这一次调用。每次 `Invoke` 都套一层带该工具上限的
+`context.WithTimeout`;只有这个上限到期时,调用才返回 `*loom.ToolTimeoutError`
+(`errors.Is(err, loom.ErrToolTimeout)`),`ExecuteToolCalls` 与 `RunToolByName` 把它
+写成 `ItemError.Code` 为 `"tool_timeout"` 的工具结果。错误文本告诉模型可以换参数、换
+工具,或基于已有信息继续,整轮照常进行。调用方自己的 ctx 先结束时,工具的结果和错误
+原样返回,所以被取消的 turn 不会被报成工具超时。tool span 用 `loom.tool.timeout_ms`
+记录上限,超时时标为 Error,`gen_ai.tool.call.status` 为 `"timeout"`。
+
+上限靠 ctx 生效:工具必须响应 ctx,ctx 结束就返回。loom 刻意不在超时后把调用丢在另一个
+goroutine 里继续跑,否则 turn 结束后还会有副作用在发生。
+
+成功结果超过 `loom.DefaultMaxToolOutputBytes`(48 KiB;可用 `loom.WithMaxOutputBytes`
+按工具修改)时,替换为 `{"truncated":true,"bytes":N,"limit":L,"preview":"..."}`,preview
+是原结果前 1 KiB,退回到完整的 UTF-8 字符。通知里不带需要本地化的文案,需要时用
+`react.Config.TransformToolResults` 再加工。出错时的输出不截断。
+
+`Tool.With` 返回装饰后的副本——`WithDescription`、`WithBillable`、`WithMiddleware`、
+`WithMaxOutputBytes`——名字和上限不变。中间件在上限之内运行,先加的在外层,可以短路:
+
+```go
+guarded := tool.With(
+	loom.WithDescription("Search the web. Prefer the cached results for repeated queries."),
+	loom.WithMiddleware(func(next loom.InvokeFunc) loom.InvokeFunc {
+		return func(ctx context.Context, argumentsJSON string) (string, error) {
+			if out, ok := cache.Get(argumentsJSON); ok {
+				return out, nil
+			}
+			return next(ctx, argumentsJSON)
+		}
+	}),
+)
+```
+
+宿主用 `loom.ErrStalled` 取消停滞的 turn 时,停滞窗口必须大于 `registry.MaxTimeout()`,
+否则工具还没到自己的上限,整轮就先被判停滞了。
 
 ## 工具契约
 
@@ -130,7 +173,7 @@ contract := loom.MustArgsContract("web_search",
 	loom.Cross(dateFrom, dateTo).Using(validateDateRange),
 )
 
-tool := loom.NewArgsTool(contract, "Run a Google search.",
+tool := loom.NewArgsTool(contract, "Run a Google search.", 30*time.Second,
 	func(ctx context.Context, args loom.Args) (string, error) {
 		return search(ctx, query.Get(args), resultType.Get(args), int(limit.Get(args)))
 	},
@@ -629,7 +672,7 @@ func (p answerContract) BeforeFinish(_ context.Context, _ react.State, resp *loo
 
 ```go
 finalize := loom.NewArgsTool(loom.MustArgsContract("finalize_answer"),
-    "End the tool-using phase, on its own, when no more tools are needed.",
+    "End the tool-using phase, on its own, when no more tools are needed.", time.Second,
     func(context.Context, loom.Args) (string, error) { return `{"ok":true}`, nil },
     loom.WithEndsToolPhase())
 ```
@@ -678,11 +721,18 @@ if err != nil {
 Unifuncs provider 包含请求限流、对瞬时故障的有界重试、`Retry-After` 处理,以及
 发布日期提取。Serper provider 把厂商的日期和结果位置字段保留为结果元数据。
 
+`SearchToolOptions.Timeout` 与 `ReaderToolOptions.Timeout` 设置两个工具的单次调用上限。
+零值分别使用 `web.DefaultSearchTimeout`(45s:Serper 只发一次请求,受其 30s HTTP 超时
+约束)和 `web.DefaultReaderTimeout`(6 分钟:Unifuncs 默认最多 4 次、每次 60s,两次之间
+最多等 30s,再留出请求间隔排队的余量)。客户端配置了更少重试时,应设更紧的上限。
+
 ## 内置实用工具
 
 `tools/calculator` 在受限的 Starlark 环境里求值,并使用普通的 JSON 请求/响应
-结构体。`tools/gettime` 刻意在 UTC 之外返回固定的 Asia/Shanghai 本地时间;模型
-无法通过工具参数覆盖时区。
+结构体;ctx 一结束求值就停止。`tools/gettime` 刻意在 UTC 之外返回固定的
+Asia/Shanghai 本地时间;模型无法通过工具参数覆盖时区。两者默认单次上限都是 10s
+(`DefaultTimeout`),可用 `calculator.New(calculator.WithTimeout(d))`、
+`gettime.New(gettime.WithTimeout(d))` 覆盖。
 
 ## 项目状态
 

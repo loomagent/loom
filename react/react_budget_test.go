@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/react"
@@ -64,11 +65,11 @@ func checkInternalToolBudget(t *testing.T, budget string) {
 	model := &scriptedModel{responses: budgetResearchResponses(), name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
 	research, reads := 0, 0
 	tools := loom.NewToolRegistry(
-		loom.NewArgsTool(loom.MustArgsContract("lookup"), "lookup", func(context.Context, loom.Args) (string, error) { research++; return "evidence", nil }, loom.WithBillable()),
+		loom.NewArgsTool(loom.MustArgsContract("lookup"), "lookup", time.Minute, func(context.Context, loom.Args) (string, error) { research++; return "evidence", nil }, loom.WithBillable()),
 		// Billable classification follows cost, not capability: an
 		// archive read is a networked yet free tool.
-		loom.NewArgsTool(loom.MustArgsContract("archive_read"), "read", func(context.Context, loom.Args) (string, error) { reads++; return "saved evidence", nil }),
-		loom.NewArgsTool(loom.MustArgsContract("finish"), "finish", func(context.Context, loom.Args) (string, error) { return "ok", nil }, loom.WithEndsToolPhase()),
+		loom.NewArgsTool(loom.MustArgsContract("archive_read"), "read", time.Minute, func(context.Context, loom.Args) (string, error) { reads++; return "saved evidence", nil }),
+		loom.NewArgsTool(loom.MustArgsContract("finish"), "finish", time.Minute, func(context.Context, loom.Args) (string, error) { return "ok", nil }, loom.WithEndsToolPhase()),
 	)
 	cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("research")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: tools, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, MaxSteps: 10, ToolCallLimits: map[string]uint64{}, SensitiveFallback: nil, MaxToolRounds: 0, MaxToolCalls: 0, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 	wantResearch := applyResearchBudget(t, budget, &cfg)
@@ -124,7 +125,7 @@ func assertBudgetedRequests(t *testing.T, requests []loom.ChatRequest) {
 func TestInternalToolsRemainBoundedByMaxSteps(t *testing.T) {
 	t.Parallel()
 	count := 0
-	tool := loom.NewArgsTool(loom.MustArgsContract("read"), "read", func(context.Context, loom.Args) (string, error) { count++; return "evidence", nil })
+	tool := loom.NewArgsTool(loom.MustArgsContract("read"), "read", time.Minute, func(context.Context, loom.Args) (string, error) { count++; return "evidence", nil })
 	model := &scriptedModel{responses: []*loom.ChatResponse{
 		{ToolCalls: []loom.ToolCall{{ID: "one", Name: "read", Arguments: `{}`}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
 		{ToolCalls: []loom.ToolCall{{ID: "two", Name: "read", Arguments: `{}`}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
@@ -147,11 +148,11 @@ func TestInternalToolsRemainBoundedByMaxSteps(t *testing.T) {
 func TestToolRoundLimitCannotBeReopenedByPolicy(t *testing.T) {
 	t.Parallel()
 	count := 0
-	tool := loom.NewArgsTool(loom.MustArgsContract("lookup"), "lookup", func(context.Context, loom.Args) (string, error) {
+	tool := loom.NewArgsTool(loom.MustArgsContract("lookup"), "lookup", time.Minute, func(context.Context, loom.Args) (string, error) {
 		count++
 		return "evidence", errors.New("failed lookup")
 	}, loom.WithBillable())
-	read := loom.NewArgsTool(loom.MustArgsContract("read"), "read", func(context.Context, loom.Args) (string, error) { return "saved", nil })
+	read := loom.NewArgsTool(loom.MustArgsContract("read"), "read", time.Minute, func(context.Context, loom.Args) (string, error) { return "saved", nil })
 	model := &scriptedModel{responses: []*loom.ChatResponse{
 		{ToolCalls: []loom.ToolCall{{ID: "one", Name: "lookup", Arguments: `{}`}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
 		{ToolCalls: []loom.ToolCall{{ID: "two", Name: "lookup", Arguments: `{}`}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
@@ -175,7 +176,7 @@ func TestToolRoundLimitCannotBeReopenedByPolicy(t *testing.T) {
 
 func TestFreeToolLimitIsRejected(t *testing.T) {
 	t.Parallel()
-	tool := loom.NewArgsTool(loom.MustArgsContract("archive_read"), "read", func(context.Context, loom.Args) (string, error) { return "saved", nil })
+	tool := loom.NewArgsTool(loom.MustArgsContract("archive_read"), "read", time.Minute, func(context.Context, loom.Args) (string, error) { return "saved", nil })
 	cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("research")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: &scriptedModel{name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, responses: nil, errs: nil, requests: nil}, Tools: loom.NewToolRegistry(tool), Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, ToolCallLimits: map[string]uint64{"archive_read": 1}, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 	_, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		_, e := react.Run(ctx, w, cfg)
@@ -188,7 +189,7 @@ func TestFreeToolLimitIsRejected(t *testing.T) {
 
 func TestPhaseEndingToolLimitIsRejected(t *testing.T) {
 	t.Parallel()
-	tool := loom.NewArgsTool(loom.MustArgsContract("finish"), "finish", func(context.Context, loom.Args) (string, error) { return "ok", nil }, loom.WithEndsToolPhase())
+	tool := loom.NewArgsTool(loom.MustArgsContract("finish"), "finish", time.Minute, func(context.Context, loom.Args) (string, error) { return "ok", nil }, loom.WithEndsToolPhase())
 	cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("research")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: &scriptedModel{name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, responses: nil, errs: nil, requests: nil}, Tools: loom.NewToolRegistry(tool), Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, ToolCallLimits: map[string]uint64{"finish": 1}, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 	_, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 		_, e := react.Run(ctx, w, cfg)

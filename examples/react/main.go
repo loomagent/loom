@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"time"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/react"
@@ -19,16 +20,18 @@ import (
 
 func main() {
 	// One declaration per argument, written once: it is the tool's schema, the validator
-	// the model's arguments are checked against, and what the handler reads.
+	// the model's arguments are checked against, and what the handler reads. Every tool
+	// declares its per-call limit: a call that outlives it ends with a tool_timeout
+	// result the model can act on, and the rest of the turn carries on.
 	query := loom.String("query").Required().MinLen(1).Desc("Term to look up.")
 	contract := loom.MustArgsContract("lookup", query)
-	tool := loom.NewArgsTool(contract, "Look a term up in the local glossary.",
+	tool := loom.NewArgsTool(contract, "Look a term up in the local glossary.", 5*time.Second,
 		func(_ context.Context, args loom.Args) (string, error) {
 			return fmt.Sprintf(`{"term":%q,"definition":"a target that produces no file of its own"}`, query.Get(args)), nil
 		})
 
 	finalize := loom.NewArgsTool(loom.MustArgsContract("finalize_answer"),
-		"End the tool phase on its own when no more tools are needed.",
+		"End the tool phase on its own when no more tools are needed.", time.Second,
 		func(context.Context, loom.Args) (string, error) { return `{"ok":true}`, nil },
 		loom.WithEndsToolPhase())
 	model := &scriptedModel{responses: []*loom.ChatResponse{

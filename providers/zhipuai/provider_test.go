@@ -147,7 +147,7 @@ func TestStreamProtocol(t *testing.T) {
 		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	})
 	req := request()
-	req.Tools = []*loom.ToolInfo{{Name: "lookup", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}
+	req.Tools = []loom.ToolInfo{{Name: "lookup", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}
 	stream, err := m.Stream(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)

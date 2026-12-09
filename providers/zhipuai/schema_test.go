@@ -38,7 +38,7 @@ func TestJSONSchemaTransport(t *testing.T) {
 				req := schemaRequest(t)
 				// Streaming tool setup reassigns provider extras; it must preserve
 				// the schema and explicit reasoning controls as well.
-				req.Tools = []*loom.ToolInfo{{Name: "lookup", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}
+				req.Tools = []loom.ToolInfo{{Name: "lookup", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}
 				wantSchema := schemaAsJSONValue(t, req.StructuredOutput.Schema)
 				var calls atomic.Int32
 				m := testModelWithCapabilities(t, &loom.ModelCapabilities{StructuredOutput: declared, Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, schemaTransportHandler(t, &calls, wantSchema, stream))

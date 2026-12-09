@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loomagent/loom"
 )
@@ -430,14 +431,11 @@ func TestNewArgsToolEndToEnd(t *testing.T) {
 	t.Parallel()
 
 	ws := newWebSearchArgs()
-	tool := loom.NewArgsTool(ws.contract, "Search the web.", func(_ context.Context, args loom.Args) (string, error) {
+	tool := loom.NewArgsTool(ws.contract, "Search the web.", time.Minute, func(_ context.Context, args loom.Args) (string, error) {
 		return `"` + ws.query.Get(args) + `"`, nil
 	})
 
-	info, err := tool.Info(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	info := tool.Info()
 	if info.Name != "web_search" || info.Parameters == nil {
 		t.Fatalf("Info() = %+v", info)
 	}

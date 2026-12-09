@@ -94,6 +94,13 @@ Tool names are normally package constants. `ValidateToolName` and
 `NewArgsContract` require 1–64 characters matching `^[a-z][a-z0-9_]{0,63}$`;
 `ToolRegistry.Register` applies the same validation and rejects duplicate names.
 
+Every tool declares a per-call limit: `NewArgsTool` and the raw-JSON `NewTool`
+take it as a required argument and panic on a non-positive one. `loom.Tool` is a
+struct with only private fields, so a constructor is the only way to get one, and
+the limit is enforced by `Tool.Invoke` itself — every path that runs a tool,
+including a host scheduler that calls `Invoke` directly, is bound by it. See
+[Per-call limits](#per-call-limits).
+
 A contract binds the schema, the compiled validator, and the error contract
 once, and is immutable and safe for concurrent calls; compiling once avoids
 rebuilding the schema for every invocation. Arguments are kept as raw JSON until
@@ -108,6 +115,53 @@ the declared examples form a complete call.
 A tool contract also covers the other direction of the interaction — the object
 a model returns as structured output. [Tool contracts](#tool-contracts) declares
 both with the same typed handles.
+
+### Per-call limits
+
+A stuck tool ends only its own call. Each `Invoke` runs under
+`context.WithTimeout` with the tool's limit; when that limit, and only that
+limit, expires, the call returns a `*loom.ToolTimeoutError`
+(`errors.Is(err, loom.ErrToolTimeout)`), which `ExecuteToolCalls` and
+`RunToolByName` record as a tool result with `ItemError.Code` `"tool_timeout"`.
+Its text tells the model to retry with different arguments, use another tool, or
+continue with what it has, and the turn carries on. When the caller's own ctx
+ends first, the tool's result and error come back unchanged, so a cancelled turn
+is never reported as a slow tool. The tool span records the limit in
+`loom.tool.timeout_ms` and is marked Error with `gen_ai.tool.call.status`
+`"timeout"`.
+
+The limit works through ctx: a tool must honor ctx and return once it is done.
+loom deliberately never leaves a timed-out call running on another goroutine,
+because it would keep producing side effects after its turn has ended.
+
+A successful result longer than `loom.DefaultMaxToolOutputBytes` (48 KiB; change
+it per tool with `loom.WithMaxOutputBytes`) is replaced by
+`{"truncated":true,"bytes":N,"limit":L,"preview":"..."}`, whose preview is the
+first 1 KiB cut back to a whole UTF-8 character. The notice holds no text to
+localize; rewrite it with `react.Config.TransformToolResults` if needed. Output
+that accompanies an error is never truncated.
+
+`Tool.With` returns a decorated copy — `WithDescription`, `WithBillable`,
+`WithMiddleware`, `WithMaxOutputBytes` — with the same name and limit. Middleware
+runs inside the limit, the first added outermost, and may short-circuit:
+
+```go
+guarded := tool.With(
+	loom.WithDescription("Search the web. Prefer the cached results for repeated queries."),
+	loom.WithMiddleware(func(next loom.InvokeFunc) loom.InvokeFunc {
+		return func(ctx context.Context, argumentsJSON string) (string, error) {
+			if out, ok := cache.Get(argumentsJSON); ok {
+				return out, nil
+			}
+			return next(ctx, argumentsJSON)
+		}
+	}),
+)
+```
+
+A host that cancels stuck turns with `loom.ErrStalled` must use a stall window
+longer than `registry.MaxTimeout()`, or a slow call is still within its own limit
+when the whole turn is stopped.
 
 ## Tool contracts
 
@@ -142,7 +196,7 @@ contract := loom.MustArgsContract("web_search",
 	loom.Cross(dateFrom, dateTo).Using(validateDateRange),
 )
 
-tool := loom.NewArgsTool(contract, "Run a Google search.",
+tool := loom.NewArgsTool(contract, "Run a Google search.", 30*time.Second,
 	func(ctx context.Context, args loom.Args) (string, error) {
 		return search(ctx, query.Get(args), resultType.Get(args), int(limit.Get(args)))
 	},
@@ -751,7 +805,7 @@ content is the answer by construction rather than by inference:
 
 ```go
 finalize := loom.NewArgsTool(loom.MustArgsContract("finalize_answer"),
-    "End the tool-using phase, on its own, when no more tools are needed.",
+    "End the tool-using phase, on its own, when no more tools are needed.", time.Second,
     func(context.Context, loom.Args) (string, error) { return `{"ok":true}`, nil },
     loom.WithEndsToolPhase())
 ```
@@ -819,12 +873,21 @@ The Unifuncs provider includes request throttling, bounded retries for transient
 failures, `Retry-After` handling, and publication-date extraction. The Serper
 provider preserves vendor date and result-position fields as result metadata.
 
+`SearchToolOptions.Timeout` and `ReaderToolOptions.Timeout` set the tools'
+per-call limits. Zero uses `web.DefaultSearchTimeout` (45s: Serper makes one
+attempt bounded by its 30s HTTP timeout) and `web.DefaultReaderTimeout` (6
+minutes: Unifuncs at its defaults makes up to 4 attempts of 60s with at most 30s
+between them, plus room for its request spacing). Set a tighter limit when the
+client is configured with fewer retries.
+
 ## Built-in utility tools
 
 `tools/calculator` evaluates expressions in a restricted Starlark environment
-and uses ordinary JSON request/response structs. `tools/gettime` intentionally
-returns a fixed Asia/Shanghai local time alongside UTC; models cannot override
-the timezone through tool arguments.
+and uses ordinary JSON request/response structs; evaluation stops as soon as its
+ctx ends. `tools/gettime` intentionally returns a fixed Asia/Shanghai local time
+alongside UTC; models cannot override the timezone through tool arguments. Both
+default to a 10s per-call limit (`DefaultTimeout`), overridable with
+`calculator.New(calculator.WithTimeout(d))` and `gettime.New(gettime.WithTimeout(d))`.
 
 ## Project status
 

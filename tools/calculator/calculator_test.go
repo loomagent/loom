@@ -1,8 +1,11 @@
 package calculator_test
 
 import (
+	"context"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/loomagent/loom/tools/calculator"
 )
@@ -143,14 +146,41 @@ func TestToolTrimsTheExpressionAndReportsFailures(t *testing.T) {
 func TestToolMetadata(t *testing.T) {
 	t.Parallel()
 
-	info, err := calculator.New().Info(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	info := calculator.New().Info()
 	if info.Name != calculator.ToolName || info.Description == "" {
 		t.Fatalf("info = %+v", info)
 	}
 	if info.Parameters == nil || info.Parameters.Properties["expression"] == nil {
 		t.Fatalf("parameters = %+v", info.Parameters)
+	}
+}
+
+func TestToolTimeoutDefaultsAndOverrides(t *testing.T) {
+	t.Parallel()
+
+	if got := calculator.New().Timeout(); got != calculator.DefaultTimeout {
+		t.Fatalf("default timeout = %s, want %s", got, calculator.DefaultTimeout)
+	}
+	if got := calculator.New(calculator.WithTimeout(3 * time.Second)).Timeout(); got != 3*time.Second {
+		t.Fatalf("overridden timeout = %s, want 3s", got)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("WithTimeout(0) did not panic")
+		}
+	}()
+	calculator.WithTimeout(0)
+}
+
+// The per-call limit only works for a tool that honors ctx, so evaluation must stop
+// once ctx ends, even inside a long comprehension.
+func TestEvaluateStopsWhenTheContextEnds(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := calculator.Evaluate(ctx, "len([x for x in range(100000000)])")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the context's cancellation", err)
 	}
 }

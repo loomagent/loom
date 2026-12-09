@@ -4,21 +4,24 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/loomagent/loom"
 )
 
-func newEchoTool() loom.Tool {
+func newEchoTool() *loom.Tool {
 	value := loom.String("value").Required().Desc("Value to echo back.")
 	return loom.NewArgsTool(loom.MustArgsContract("echo", value), "echo back",
+		time.Minute,
 		func(_ context.Context, args loom.Args) (string, error) {
 			return `{"got":"` + value.Get(args) + `"}`, nil
 		},
 	)
 }
 
-func newFailingTool() loom.Tool {
+func newFailingTool() *loom.Tool {
 	return loom.NewArgsTool(loom.MustArgsContract("bad"), "always fail",
+		time.Minute,
 		func(context.Context, loom.Args) (string, error) {
 			return "", errors.New("boom")
 		},
@@ -102,6 +105,7 @@ func TestRunToolByName_Success(t *testing.T) {
 	reg := loom.NewToolRegistry()
 	query := loom.String("query").Required().Desc("Query text.")
 	_ = reg.Register(loom.NewArgsTool(loom.MustArgsContract("query", query), "q",
+		time.Minute,
 		func(_ context.Context, args loom.Args) (string, error) {
 			return `{"query":"` + query.Get(args) + `"}`, nil
 		},

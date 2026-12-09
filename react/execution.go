@@ -14,12 +14,10 @@ var ErrInvalidToolExecution = errors.New("invalid tool executor results")
 
 // executeStepTools reserves in model order before handing an eligible batch to
 // a scheduler. Rejected calls keep their original position in model history.
-func executeStepTools(ctx context.Context, w loom.Writer, state State, cfg Config, visible []*loom.ToolInfo, calls []loom.ToolCall, total *uint64, uses map[string]uint64, free, terminal map[string]bool) ([]loom.ToolExecResult, bool, string, error) {
+func executeStepTools(ctx context.Context, w loom.Writer, state State, cfg Config, visible []loom.ToolInfo, calls []loom.ToolCall, total *uint64, uses map[string]uint64, free, terminal map[string]bool) ([]loom.ToolExecResult, bool, string, error) {
 	names := make([]string, 0, len(visible))
 	for _, info := range visible {
-		if info != nil {
-			names = append(names, info.Name)
-		}
+		names = append(names, info.Name)
 	}
 	registry, err := cfg.Tools.Subset(names)
 	if err != nil {

@@ -538,6 +538,53 @@ func RunToolByName(ctx context.Context, w Writer, label string, registry *ToolRe
 - `ExecuteToolCalls` walks the ToolCalls a model returned: write the tool_call, invoke, write the tool_result. One failure does not stop the rest; `ToolExecResult.Err` records it.
 - `RunToolByName` is the code-orchestration case: args is any Go value, which loom marshals, and loom assigns the call ID (`call_0`, `call_1`, ...).
 
+A tool is the struct `*loom.Tool`, whose fields are all private, so the only way to get one is a
+constructor; the constructors take the per-call limit as a required positional argument, so leaving
+it out does not compile, and `timeout<=0` panics:
+
+```go
+type InvokeFunc func(ctx context.Context, argumentsJSON string) (string, error)
+type ToolMiddleware func(next InvokeFunc) InvokeFunc
+
+func NewTool(name, description string, params *Schema, timeout time.Duration, invoke InvokeFunc, opts ...ToolOption) *Tool
+func NewArgsTool(contract *ArgsContract, description string, timeout time.Duration, fn func(context.Context, Args) (string, error), opts ...ToolOption) *Tool
+
+func (t *Tool) Name() string
+func (t *Tool) Info() ToolInfo          // a copy; Parameters is deep-copied
+func (t *Tool) Timeout() time.Duration
+func (t *Tool) Invoke(ctx context.Context, argumentsJSON string) (string, error)
+func (t *Tool) With(opts ...ToolOption) *Tool // a decorated copy; name and limit unchanged
+
+WithBillable() / WithEndsToolPhase() / WithDescription(string) / WithMiddleware(ToolMiddleware) / WithMaxOutputBytes(int)
+
+func (r *ToolRegistry) InfoList() []ToolInfo
+func (r *ToolRegistry) MaxTimeout() time.Duration
+```
+
+- **The limit is enforced inside `Invoke`**, so every path is bound by it: `ExecuteToolCalls`,
+  `RunToolByName`, a react host's `ExecuteTools` scheduler, or a direct call. Each call runs under
+  `context.WithTimeout`; only when the tool's own limit expires (the outer ctx is still live and the
+  inner one reports DeadlineExceeded) does it return a `*ToolTimeoutError`
+  (`errors.Is(err, ErrToolTimeout)`). When the outer ctx ends, the tool's own result and error come
+  back unchanged. A `ToolTimeoutError` is not a cancellation: it does not match
+  `context.DeadlineExceeded`, `IsCancelError` reports false, and the tool span is an Error with
+  `gen_ai.tool.call.status=timeout` and the limit in `loom.tool.timeout_ms`.
+- `runOneTool` records a timeout as `ItemError{Code: "tool_timeout"}`, whose Message tells the model
+  it can change arguments, use another tool, or continue with what it has; the turn goes on.
+- **No abandoned goroutines**: the limit works through ctx, and a tool must honor it. loom never
+  leaves a timed-out call running on a separate goroutine, which would keep producing side effects
+  after the turn that started it has ended.
+- **Middleware** runs inside the timed-out ctx, the first added outermost; it may short-circuit, and
+  a middleware that blocks is bound by the same limit.
+- **Output truncation**: a successful output over the limit (`DefaultMaxToolOutputBytes`, 48 KiB,
+  unless `WithMaxOutputBytes` sets another) is replaced by
+  `{"truncated":true,"bytes":N,"limit":L,"preview":"..."}`, where preview is the first 1 KiB of the
+  original (or the limit, if smaller) cut back to a whole UTF-8 character. It carries no text to
+  localize; a host can rewrite it with `TransformToolResults`. Output that accompanies an error is
+  never truncated.
+- A host that declares turns stalled with `ErrStalled` must use a stall window longer than
+  `registry.MaxTimeout()`, or a slow call is still within its limit when the whole turn is stopped.
+
 ### 7.3 StreamLLMToStep
 
 ```go
@@ -812,7 +859,7 @@ github.com/loomagent/loom/
   usage_context.go              binding the usage scope
 
   # Tools and helpers
-  tool.go                        Tool / ToolInfo / ToolRegistry / ArgsTool
+  tool.go                        Tool / ToolInfo / ToolRegistry / timeouts and truncation
   tools_run.go                   ExecuteToolCalls / RunToolByName
   messages.go                    HistoryToMessages / AppendAssistantTurn
   stream_llm.go                  StreamLLMToStep
@@ -881,6 +928,7 @@ github.com/loomagent/loom/
 | 33 | structured output gains an attempt seam: the framework owns the count and each attempt's total deadline, the caller's callback says what the next request is, and `n>1` requires it | landed |
 | 34 | one failure, three texts: the raw error goes to `ItemError.Detail` (`json:"-"`, never serialized), the model text to `Message`, and the public text to `Public`; `CloseReason` does the same, with Message always the raw text | landed |
 | 35 | a message's content is parts, text and images in order; an image goes on a user message only, and only to a model that declared `Vision`, the one capability whose zero value refuses a request instead of passing it through | landed |
+| 36 | every tool has a per-call limit, guaranteed by construction: `Tool` is a struct obtainable only from a constructor, the limit is a required argument, and the timeout and output truncation run inside `Tool.Invoke`; a timeout ends only that call (`tool_timeout`) and abandons no goroutine | landed |
 
 Dropped: the Note family (reasoning plus a label already carries process information);
 CloseDetector (external termination is a cancelled ctx with a cause); `Writer.RunTool`

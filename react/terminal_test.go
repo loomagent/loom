@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/react"
@@ -37,8 +38,9 @@ func toolResultContent(messages []loom.Message, callID string) string {
 	return ""
 }
 
-func terminalTool(calls *int) loom.Tool {
+func terminalTool(calls *int) *loom.Tool {
 	return loom.NewArgsTool(loom.MustArgsContract("finalize_answer"), "End the tool-using phase, on its own.",
+		time.Minute,
 		func(context.Context, loom.Args) (string, error) {
 			*calls++
 			return `{"ok":true}`, nil
@@ -74,8 +76,8 @@ func TestTerminalToolEndsTheToolPhase(t *testing.T) {
 	if got := model.requests[0].Tools[0].Description; got != loom.PhaseEndToolDescription {
 		t.Fatalf("the offered tool must carry the shared phase-end instruction, got %q", got)
 	}
-	if infos, infoListErr := cfg.Tools.InfoList(t.Context()); infoListErr != nil || len(infos) != 1 || infos[0].Description != "End the tool-using phase, on its own." || !infos[0].EndsToolPhase {
-		t.Fatalf("the shared registry must keep its own metadata: %+v (%v)", infos, infoListErr)
+	if infos := cfg.Tools.InfoList(); len(infos) != 1 || infos[0].Description != "End the tool-using phase, on its own." || !infos[0].EndsToolPhase {
+		t.Fatalf("the shared registry must keep its own metadata: %+v", infos)
 	}
 	if len(model.requests[1].Tools) != 0 {
 		t.Fatalf("the final phase must carry no tools, got %d", len(model.requests[1].Tools))
@@ -95,6 +97,7 @@ func TestMixedTerminalBatchIsRejectedWhole(t *testing.T) {
 	t.Parallel()
 	terminalCalls, lookupCalls := 0, 0
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
+		time.Minute,
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{"found":true}`, nil })
 	model := &scriptedModel{responses: []*loom.ChatResponse{
 		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}, {ID: "c2", Name: "finalize_answer", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
@@ -158,6 +161,7 @@ func TestToolCallInFinalPhaseIsNotExecuted(t *testing.T) {
 	t.Parallel()
 	terminalCalls, lookupCalls := 0, 0
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
+		time.Minute,
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil })
 	model := &scriptedModel{responses: []*loom.ChatResponse{
 		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "finalize_answer", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
@@ -181,6 +185,7 @@ func TestTerminalToolSurvivesToolBudgets(t *testing.T) {
 	t.Parallel()
 	terminalCalls, lookupCalls := 0, 0
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
+		time.Minute,
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil }, loom.WithBillable())
 	model := &scriptedModel{responses: []*loom.ChatResponse{
 		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
@@ -213,6 +218,7 @@ func TestExhaustedBudgetStillOffersPhaseEndInStreamingFinal(t *testing.T) {
 	t.Parallel()
 	terminalCalls, lookupCalls := 0, 0
 	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
+		time.Minute,
 		func(context.Context, loom.Args) (string, error) { lookupCalls++; return `{}`, nil }, loom.WithBillable())
 	model := &scriptedModel{responses: []*loom.ChatResponse{
 		{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},

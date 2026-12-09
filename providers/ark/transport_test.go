@@ -117,7 +117,7 @@ func TestChatSendsDeclaredToolsAndStructuredOutput(t *testing.T) {
 
 	_, err := m.Chat(t.Context(), loom.ChatRequest{
 		Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-		Tools: []*loom.ToolInfo{{
+		Tools: []loom.ToolInfo{{
 			Name:          "search",
 			Description:   "Search the web.",
 			Parameters:    &loom.Schema{Type: "object", Properties: map[string]*loom.Schema{"q": {Type: "string", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}}, ID: "", Schema: "", PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},

@@ -20,8 +20,7 @@ func TestTools(t *testing.T) {
 		t.Fatalf("nil tools = %v (%v)", tools, err)
 	}
 
-	tools, err := openaicompat.Tools([]*loom.ToolInfo{
-		nil,
+	tools, err := openaicompat.Tools([]loom.ToolInfo{
 		{Name: "search", Description: "Search.", Parameters: &loom.Schema{
 			Type:                 "object",
 			Properties:           map[string]*loom.Schema{"q": {Type: "string", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}},
@@ -54,7 +53,7 @@ func TestTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(tools) != 2 {
-		t.Fatalf("tools = %d, want 2: a nil entry is skipped, not an error", len(tools))
+		t.Fatalf("tools = %d, want 2, not an error", len(tools))
 	}
 	first := tools[0].GetFunction()
 	if first == nil || first.Name != "search" || first.Parameters["type"] != "object" {
@@ -72,7 +71,7 @@ func TestTools(t *testing.T) {
 func TestToolsRejectsUnserializableSchema(t *testing.T) {
 	t.Parallel()
 
-	_, err := openaicompat.Tools([]*loom.ToolInfo{{Name: "broken", Parameters: &loom.Schema{Enum: []any{make(chan int)}, ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, Description: "", Billable: false, EndsToolPhase: false}})
+	_, err := openaicompat.Tools([]loom.ToolInfo{{Name: "broken", Parameters: &loom.Schema{Enum: []any{make(chan int)}, ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, Description: "", Billable: false, EndsToolPhase: false}})
 	if err == nil {
 		t.Fatal("an unserializable schema must fail")
 	}
@@ -533,7 +532,7 @@ func TestUserToolSchemaKeepsExactInteger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tools, err := openaicompat.Tools([]*loom.ToolInfo{{Name: "lookup", Parameters: schema, Description: "", Billable: false, EndsToolPhase: false}})
+	tools, err := openaicompat.Tools([]loom.ToolInfo{{Name: "lookup", Parameters: schema, Description: "", Billable: false, EndsToolPhase: false}})
 	if err != nil {
 		t.Fatal(err)
 	}

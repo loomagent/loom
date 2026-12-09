@@ -104,7 +104,9 @@ type ModelCallContextPreparer func(context.Context, ModelCallInfo) (context.Cont
 
 // ToolExecutor executes each input call once and returns one result per call in
 // the same order. The registry contains only this step's visible tools. Budget
-// reservation and terminal isolation happen before this extension runs.
+// reservation and terminal isolation happen before this extension runs. Each
+// tool's per-call limit is enforced by [loom.Tool.Invoke], so an executor that
+// invokes tools itself is bound by it just as [loom.ExecuteToolCalls] is.
 type ToolExecutor func(context.Context, loom.Writer, State, *loom.ToolRegistry, []loom.ToolCall) ([]loom.ToolExecResult, error)
 
 // SensitiveFallbackConfig configures a provider-neutral fallback for content
@@ -121,7 +123,7 @@ type SensitiveFallbackConfig struct {
 type State struct {
 	Step      uint64
 	Messages  []loom.Message
-	ToolInfos []*loom.ToolInfo
+	ToolInfos []loom.ToolInfo
 	// ToolRoundsUsed counts batches with at least one billable reservation.
 	ToolRoundsUsed uint64
 	ToolCallsUsed  uint64
@@ -134,7 +136,7 @@ type State struct {
 // StepPlan describes the next model call and may be modified by StepPolicy.
 type StepPlan struct {
 	Messages    []loom.Message
-	Tools       []*loom.ToolInfo
+	Tools       []loom.ToolInfo
 	ToolChoice  *loom.ToolChoice
 	IsFinalStep bool
 }
@@ -260,7 +262,7 @@ func RunToFinalAnswer(ctx context.Context, w loom.TurnWriter, cfg Config) (*Resu
 }
 
 func run(ctx context.Context, w loom.Writer, finalWriter loom.TurnWriter, cfg Config) (*Result, error) {
-	r, err := newRunner(ctx, w, finalWriter, cfg)
+	r, err := newRunner(w, finalWriter, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +289,7 @@ type runner struct {
 	purpose        string
 	reasoning      loom.Reasoning
 	finalReasoning loom.Reasoning
-	allTools       []*loom.ToolInfo
+	allTools       []loom.ToolInfo
 	freeTools      map[string]bool
 	terminalTools  map[string]bool
 	maxRefusals    uint64
@@ -306,7 +308,7 @@ type runner struct {
 	toolRounds         uint64
 }
 
-func newRunner(ctx context.Context, w loom.Writer, finalWriter loom.TurnWriter, cfg Config) (*runner, error) {
+func newRunner(w loom.Writer, finalWriter loom.TurnWriter, cfg Config) (*runner, error) {
 	if err := validateRunConfig(w, cfg); err != nil {
 		return nil, err
 	}
@@ -318,7 +320,7 @@ func newRunner(ctx context.Context, w loom.Writer, finalWriter loom.TurnWriter, 
 	if err != nil {
 		return nil, err
 	}
-	allTools, freeTools, terminalTools, err := runTools(ctx, cfg, purpose)
+	allTools, freeTools, terminalTools, err := runTools(cfg, purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -392,17 +394,13 @@ func resolveRunReasoning(cfg Config, streamsFinal bool) (loom.Reasoning, loom.Re
 
 // runTools snapshots the registry metadata for one run and classifies free and
 // terminal tools, rejecting limits that could never take effect.
-func runTools(ctx context.Context, cfg Config, purpose string) ([]*loom.ToolInfo, map[string]bool, map[string]bool, error) {
-	allTools, err := cfg.Tools.InfoList(ctx)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("%s: list tools: %w", purpose, err)
-	}
-	// Decorate this run's metadata snapshot, never mutate the shared registry.
-	for i, info := range allTools {
-		if info != nil && info.EndsToolPhase {
-			copied := *info
-			copied.Description = loom.PhaseEndToolDescription
-			allTools[i] = &copied
+func runTools(cfg Config, purpose string) ([]loom.ToolInfo, map[string]bool, map[string]bool, error) {
+	// InfoList returns copies, so this run's snapshot can be decorated without
+	// touching the shared registry.
+	allTools := cfg.Tools.InfoList()
+	for i := range allTools {
+		if allTools[i].EndsToolPhase {
+			allTools[i].Description = loom.PhaseEndToolDescription
 		}
 	}
 	freeTools := make(map[string]bool)
@@ -413,7 +411,7 @@ func runTools(ctx context.Context, cfg Config, purpose string) ([]*loom.ToolInfo
 		}
 	}
 	for _, info := range allTools {
-		if info == nil || info.Billable {
+		if info.Billable {
 			continue
 		}
 		freeTools[info.Name] = true
@@ -807,10 +805,10 @@ func systemMessage(text string) loom.Message {
 
 // A signal-only registry still gets a tool-capable round. Only exhausted
 // research tools trigger this boundary; terminal tools themselves are exempt.
-func researchBudgetExhausted(all, available []*loom.ToolInfo) bool {
+func researchBudgetExhausted(all, available []loom.ToolInfo) bool {
 	hadResearch := false
 	for _, info := range all {
-		if info != nil && !info.EndsToolPhase {
+		if !info.EndsToolPhase {
 			hadResearch = true
 			break
 		}
@@ -819,7 +817,7 @@ func researchBudgetExhausted(all, available []*loom.ToolInfo) bool {
 		return false
 	}
 	for _, info := range available {
-		if info != nil && !info.EndsToolPhase {
+		if !info.EndsToolPhase {
 			return false
 		}
 	}
@@ -940,18 +938,18 @@ func writeFallbackNote(
 	return nil
 }
 
-func snapshotState(step uint64, messages []loom.Message, tools []*loom.ToolInfo, total, rounds uint64, uses map[string]uint64, phaseEnded bool) State {
+func snapshotState(step uint64, messages []loom.Message, tools []loom.ToolInfo, total, rounds uint64, uses map[string]uint64, phaseEnded bool) State {
 	useCopy := make(map[string]uint64, len(uses))
 	maps.Copy(useCopy, uses)
-	return State{Step: step, Messages: append([]loom.Message(nil), messages...), ToolInfos: append([]*loom.ToolInfo(nil), tools...), ToolCallsUsed: total, ToolRoundsUsed: rounds, ToolUses: useCopy, ToolPhaseEnded: phaseEnded}
+	return State{Step: step, Messages: append([]loom.Message(nil), messages...), ToolInfos: append([]loom.ToolInfo(nil), tools...), ToolCallsUsed: total, ToolRoundsUsed: rounds, ToolUses: useCopy, ToolPhaseEnded: phaseEnded}
 }
 
 // terminalToolNames returns the tools marked as ending the tool phase. The marker comes from the
 // registry, never from a name a model printed.
-func terminalToolNames(tools []*loom.ToolInfo) map[string]bool {
+func terminalToolNames(tools []loom.ToolInfo) map[string]bool {
 	names := make(map[string]bool)
 	for _, info := range tools {
-		if info != nil && info.EndsToolPhase {
+		if info.EndsToolPhase {
 			names[info.Name] = true
 		}
 	}
@@ -991,13 +989,10 @@ func mixedTerminalBatch(calls []loom.ToolCall, terminalTools map[string]bool) st
 // next reply can only be the answer.
 const defaultToolPhaseEndedPrompt = "The tool phase is over: no tool is available any more. Write the final answer now."
 
-func availableTools(all []*loom.ToolInfo, cfg Config, total, rounds uint64, uses map[string]uint64) []*loom.ToolInfo {
+func availableTools(all []loom.ToolInfo, cfg Config, total, rounds uint64, uses map[string]uint64) []loom.ToolInfo {
 	outOfBudget := cfg.MaxToolCalls > 0 && total >= cfg.MaxToolCalls || cfg.MaxToolRounds > 0 && rounds >= cfg.MaxToolRounds
-	out := make([]*loom.ToolInfo, 0, len(all))
+	out := make([]loom.ToolInfo, 0, len(all))
 	for _, info := range all {
-		if info == nil {
-			continue
-		}
 		// A free tool never competes with paid budgets, and a phase-ending tool
 		// is the only way the phase can end, so no budget withholds either.
 		if !info.Billable {

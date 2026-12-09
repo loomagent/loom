@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/deepseek"
@@ -29,7 +30,7 @@ func TestUserFinalDeltasPassThroughRealProviderAdapter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		terminal := loom.NewArgsTool(loom.MustArgsContract("finalize_answer"), "End the tool phase", func(context.Context, loom.Args) (string, error) { return `{"ok":true}`, nil }, loom.WithEndsToolPhase())
+		terminal := loom.NewArgsTool(loom.MustArgsContract("finalize_answer"), "End the tool phase", time.Minute, func(context.Context, loom.Args) (string, error) { return `{"ok":true}`, nil }, loom.WithEndsToolPhase())
 		sink := loom.NewMemorySink()
 		done := make(chan struct{})
 		var turn *loom.Turn

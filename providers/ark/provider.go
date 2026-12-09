@@ -484,12 +484,9 @@ func translateRole(r loom.Role) string {
 // string, which the endpoint cannot read as a schema. A schema that cannot be serialized
 // fails the request rather than advertising the tool without its parameters, which would
 // let the model call a tool whose arguments are unconstrained.
-func translateTools(tools []*loom.ToolInfo) ([]*arkmodel.Tool, error) {
+func translateTools(tools []loom.ToolInfo) ([]*arkmodel.Tool, error) {
 	out := make([]*arkmodel.Tool, 0, len(tools))
 	for _, t := range tools {
-		if t == nil {
-			continue
-		}
 		var params jsontext.Value
 		if t.Parameters != nil {
 			b, err := jsonv2.Marshal(t.Parameters)

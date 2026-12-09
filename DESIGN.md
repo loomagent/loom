@@ -532,6 +532,48 @@ func RunToolByName(ctx context.Context, w Writer, label string, registry *ToolRe
 - `RunToolByName` 是代码编排场景:args 是任意 Go 值(内部 marshal),callID 由
   loom 生成(`call_0` / `call_1` / …)。
 
+工具本身是结构体 `*loom.Tool`,字段全部私有,只能由构造函数得到;构造函数把单次调用上限
+放在必填位置参数里,漏写编译不过,`timeout<=0` 直接 panic:
+
+```go
+type InvokeFunc func(ctx context.Context, argumentsJSON string) (string, error)
+type ToolMiddleware func(next InvokeFunc) InvokeFunc
+
+func NewTool(name, description string, params *Schema, timeout time.Duration, invoke InvokeFunc, opts ...ToolOption) *Tool
+func NewArgsTool(contract *ArgsContract, description string, timeout time.Duration, fn func(context.Context, Args) (string, error), opts ...ToolOption) *Tool
+
+func (t *Tool) Name() string
+func (t *Tool) Info() ToolInfo          // 副本,Parameters 深拷贝
+func (t *Tool) Timeout() time.Duration
+func (t *Tool) Invoke(ctx context.Context, argumentsJSON string) (string, error)
+func (t *Tool) With(opts ...ToolOption) *Tool // 装饰后的副本;名字与上限不变
+
+WithBillable() / WithEndsToolPhase() / WithDescription(string) / WithMiddleware(ToolMiddleware) / WithMaxOutputBytes(int)
+
+func (r *ToolRegistry) InfoList() []ToolInfo
+func (r *ToolRegistry) MaxTimeout() time.Duration
+```
+
+- **上限在 `Invoke` 里执行**,所以 `ExecuteToolCalls`、`RunToolByName`、react 宿主的
+  `ExecuteTools` 调度器、直接手调,走哪条路都受约束。每次调用套一层
+  `context.WithTimeout`;只有工具自己的上限到期(外层 ctx 仍有效、内层是
+  DeadlineExceeded)才返回 `*ToolTimeoutError`(`errors.Is(err, ErrToolTimeout)`),
+  外层取消时原样返回工具的结果与错误。`ToolTimeoutError` 不是取消:不匹配
+  `context.DeadlineExceeded`,`IsCancelError` 为 false,tool span 标 Error 且
+  `gen_ai.tool.call.status=timeout`,span 上带 `loom.tool.timeout_ms`。
+- `runOneTool` 把超时写成 `ItemError{Code: "tool_timeout"}`,Message 告诉模型可以换参数、
+  换工具或基于已有信息继续;整轮不中断。
+- **不撇下 goroutine**:上限靠 ctx 生效,工具必须响应 ctx。loom 不在超时后另起 goroutine
+  把调用丢下不管,否则整轮结束后还有副作用在跑。
+- **中间件**在超时的 ctx 内运行,先加的在外层;中间件可以短路,自己卡住也受上限约束。
+- **结果截断**:成功输出超过上限(默认 `DefaultMaxToolOutputBytes` = 48 KiB,
+  `WithMaxOutputBytes` 可改)时替换为
+  `{"truncated":true,"bytes":N,"limit":L,"preview":"..."}`,preview 是原输出前 1 KiB(上限更小
+  时取上限),退回到完整 UTF-8 字符;不带需要本地化的文案,宿主可用 `TransformToolResults`
+  再加工。出错时的输出不截断。
+- 宿主按 `ErrStalled` 判停滞时,停滞窗口必须大于 `registry.MaxTimeout()`,否则工具还没到
+  上限整轮就先被判停滞。
+
 ### 7.3 StreamLLMToStep
 
 ```go
@@ -697,7 +739,7 @@ github.com/loomagent/loom/
   usage_context.go              usage scope 绑定
 
   # 工具与 helper
-  tool.go                        Tool / ToolInfo / ToolRegistry / ArgsTool
+  tool.go                        Tool / ToolInfo / ToolRegistry / 超时与截断
   tools_run.go                   ExecuteToolCalls / RunToolByName
   messages.go                    HistoryToMessages / AppendAssistantTurn
   stream_llm.go                  StreamLLMToStep
@@ -766,6 +808,7 @@ github.com/loomagent/loom/
 | 33 | 结构化输出提供尝试接缝:次数与每次尝试总时限归框架,"下一次发什么"由调用方回调给;`n>1` 必须给回调 | 已落实 |
 | 34 | 失败文案三份分载:原文进 `ItemError.Detail`(`json:"-"`,序列化永不带出),模型文案进 `Message`,`Public` 携带可公开文案;`CloseReason` 同理且 Message 恒为原文 | 已落实 |
 | 35 | 消息内容是一组 part(文本与图片按序);图片只能放在 user 消息上,且只能发给声明了 `Vision` 的模型——`Vision` 是唯一零值拒绝请求而非放行的能力 | 已落实 |
+| 36 | 每个工具都有单次调用上限,由结构保证:`Tool` 是只能经构造函数得到的结构体,上限是必填参数,超时与结果截断在 `Tool.Invoke` 内执行;超时只结束这一次调用(`tool_timeout`),不撇下 goroutine | 已落实 |
 
 已放弃:Note 系列(reasoning 与 label 足以表达过程信息)、CloseDetector(外部终结
 由调用方取消带 cause 的 ctx 表达)、`Writer.RunTool`(由 `RunToolByName` 与

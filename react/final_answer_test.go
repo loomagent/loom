@@ -393,10 +393,10 @@ func checkStopRouteStreamsFinalAnswer(t *testing.T, route string) {
 	t.Helper()
 	// Given a research round that reaches a budget or policy boundary.
 	calls := 0
-	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look up a fact", func(context.Context, loom.Args) (string, error) { return "evidence", nil }, loom.WithBillable())
+	lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look up a fact", time.Minute, func(context.Context, loom.Args) (string, error) { return "evidence", nil }, loom.WithBillable())
 	// Budget routes exercise exhaustion soft-landing in isolation: no
 	// phase-ending tool stays offered, so the loop must finalize itself.
-	registry := []loom.Tool{lookup}
+	registry := []*loom.Tool{lookup}
 	if route != "tool_budget" && route != "per_tool_budget" {
 		registry = append(registry, terminalTool(&calls))
 	}
