@@ -123,7 +123,8 @@ goroutine 里继续跑,否则 turn 结束后还会有副作用在发生。
 `react.Config.TransformToolResults` 再加工。出错时的输出不截断。
 
 `Tool.With` 返回装饰后的副本——`WithDescription`、`WithBillable`、`WithMiddleware`、
-`WithMaxOutputBytes`——名字和上限不变。中间件在上限之内运行,先加的在外层,可以短路:
+`WithMaxOutputBytes`——名字和上限不变。中间件在上限之内运行,可以短路;每个中间件包住的是
+加它之前的整个工具,所以后加的在外层,宿主装饰拿到的工具时看到的总是该工具的最终结果:
 
 ```go
 guarded := tool.With(

@@ -574,8 +574,11 @@ func (r *ToolRegistry) MaxTimeout() time.Duration
 - **No abandoned goroutines**: the limit works through ctx, and a tool must honor it. loom never
   leaves a timed-out call running on a separate goroutine, which would keep producing side effects
   after the turn that started it has ended.
-- **Middleware** runs inside the timed-out ctx, the first added outermost; it may short-circuit, and
-  a middleware that blocks is bound by the same limit.
+- **Middleware** runs inside the timed-out ctx; it may short-circuit, and a middleware that blocks
+  is bound by the same limit. Each middleware wraps the tool as it was before it was added, so the
+  last added is outermost: `t.With(a).With(b)` runs b around a around the handler. A host decorating
+  a tool built elsewhere thus sees that tool's finished result, and its own short-circuit errors are
+  not rewritten by the tool's inner middleware.
 - **Output truncation**: a successful output over the limit (`DefaultMaxToolOutputBytes`, 48 KiB,
   unless `WithMaxOutputBytes` sets another) is replaced by
   `{"truncated":true,"bytes":N,"limit":L,"preview":"..."}`, where preview is the first 1 KiB of the

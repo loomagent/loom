@@ -143,7 +143,9 @@ that accompanies an error is never truncated.
 
 `Tool.With` returns a decorated copy — `WithDescription`, `WithBillable`,
 `WithMiddleware`, `WithMaxOutputBytes` — with the same name and limit. Middleware
-runs inside the limit, the first added outermost, and may short-circuit:
+runs inside the limit and may short-circuit; each one wraps the tool as it was,
+so the last added is outermost and a host decorating a tool it was handed always
+sees that tool's finished result:
 
 ```go
 guarded := tool.With(

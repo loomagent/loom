@@ -212,8 +212,10 @@ func (t *Tool) apply(opts []ToolOption) {
 	if t.cfg.endsToolPhase && t.cfg.billable {
 		panic(fmt.Sprintf("loom: phase-ending tool %q cannot be billable", t.name))
 	}
+	// Each middleware wraps the tool as it was before it was added, so the one
+	// added last is outermost, exactly as if each WithMiddleware were its own With.
 	chain := t.invoke
-	for _, mw := range slices.Backward(t.cfg.middleware) {
+	for _, mw := range t.cfg.middleware {
 		chain = mw(chain)
 		if chain == nil {
 			panic(fmt.Sprintf("loom: middleware of tool %q returned a nil InvokeFunc", t.name))
@@ -356,10 +358,14 @@ func WithDescription(description string) ToolOption {
 	return func(c *toolConfig) { c.description = description }
 }
 
-// WithMiddleware adds mw around the tool's invocation. Middleware added earlier
-// wraps middleware added later, including across [Tool.With] calls, so the first
-// one added is the outermost and sees a call first. See [ToolMiddleware] for what a
-// middleware may do. WithMiddleware panics when mw is nil.
+// WithMiddleware wraps the tool's invocation in mw. It wraps the tool as it is at
+// that point, middleware and all, so the middleware added last is the outermost
+// and sees a call first: tool.With(WithMiddleware(a)).With(WithMiddleware(b)) runs
+// b around a around the handler, and so does passing a then b in one call. A host
+// decorating a tool it got from elsewhere thus always sees the tool's finished
+// results and errors, and its own short-circuit results are not rewritten by the
+// tool's inner middleware. See [ToolMiddleware] for what a middleware may do.
+// WithMiddleware panics when mw is nil.
 func WithMiddleware(mw ToolMiddleware) ToolOption {
 	if mw == nil {
 		panic("loom: WithMiddleware: middleware is nil")

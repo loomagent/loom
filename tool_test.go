@@ -225,7 +225,9 @@ func recordingMiddleware(name string, log *[]string) loom.ToolMiddleware {
 	}
 }
 
-func TestMiddlewareWrapsInTheOrderItWasAdded(t *testing.T) {
+// Middleware added later wraps what was there before, so a host decorating a tool
+// it was handed sees the tool's finished result.
+func TestLaterMiddlewareWrapsEarlierMiddleware(t *testing.T) {
 	t.Parallel()
 
 	var log []string
@@ -238,7 +240,7 @@ func TestMiddlewareWrapsInTheOrderItWasAdded(t *testing.T) {
 	if _, err := decorated.Invoke(t.Context(), "{}"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"a>", "b>", "c>", "tool", "<c", "<b", "<a"}; !slices.Equal(log, want) {
+	if want := []string{"c>", "b>", "a>", "tool", "<a", "<b", "<c"}; !slices.Equal(log, want) {
 		t.Fatalf("order = %v, want %v", log, want)
 	}
 
@@ -247,7 +249,7 @@ func TestMiddlewareWrapsInTheOrderItWasAdded(t *testing.T) {
 	if _, err := base.Invoke(t.Context(), "{}"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"a>", "b>", "tool", "<b", "<a"}; !slices.Equal(log, want) {
+	if want := []string{"b>", "a>", "tool", "<a", "<b"}; !slices.Equal(log, want) {
 		t.Fatalf("original order = %v, want %v", log, want)
 	}
 }

@@ -565,7 +565,9 @@ func (r *ToolRegistry) MaxTimeout() time.Duration
   换工具或基于已有信息继续;整轮不中断。
 - **不撇下 goroutine**:上限靠 ctx 生效,工具必须响应 ctx。loom 不在超时后另起 goroutine
   把调用丢下不管,否则整轮结束后还有副作用在跑。
-- **中间件**在超时的 ctx 内运行,先加的在外层;中间件可以短路,自己卡住也受上限约束。
+- **中间件**在超时的 ctx 内运行,可以短路,自己卡住也受上限约束。每个中间件包住加它之前的
+  整个工具,所以后加的在外层:`t.With(a).With(b)` 是 b 包 a 包 handler。这样宿主装饰别处构造
+  的工具时,看到的是该工具的最终结果,自己短路返回的错误也不会被工具内层的中间件改写。
 - **结果截断**:成功输出超过上限(默认 `DefaultMaxToolOutputBytes` = 48 KiB,
   `WithMaxOutputBytes` 可改)时替换为
   `{"truncated":true,"bytes":N,"limit":L,"preview":"..."}`,preview 是原输出前 1 KiB(上限更小
