@@ -5,13 +5,13 @@ go 1.27
 require (
 	github.com/cenkalti/backoff/v7 v7.0.3
 	github.com/openai/openai-go/v4 v4.4.0
-	github.com/volcengine/volcengine-go-sdk v1.2.72
+	github.com/volcengine/volcengine-go-sdk v1.2.74
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
 	go.starlark.net v0.0.0-20261204002516-d911e04ae551
-	golang.org/x/net v0.64.0
+	golang.org/x/net v0.65.0
 )
 
 require (
@@ -32,8 +32,8 @@ require (
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
