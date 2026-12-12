@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/cenkalti/backoff/v7 v7.0.3
-	github.com/openai/openai-go/v4 v4.4.0
+	github.com/openai/openai-go/v4 v4.7.0
 	github.com/volcengine/volcengine-go-sdk v1.2.74
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
 	go.opentelemetry.io/otel v1.48.0
