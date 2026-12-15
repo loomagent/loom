@@ -85,6 +85,12 @@ type Config struct {
 	// called a tool under StableToolPrefix. Zero uses
 	// defaultMaxPrefixToolCallRetries.
 	MaxPrefixToolCallRetries uint64
+	// KeepFinalReasoning makes the streamed final round use Reasoning unchanged
+	// instead of the lowest legal setting. Providers may render history
+	// differently per reasoning mode, so a final round that switches it breaks
+	// the prompt cache even when messages and tools are identical; keeping it
+	// trades final-round reasoning time for that cache.
+	KeepFinalReasoning bool
 
 	// CallModel replaces research/buffered calls only. Final streamed delivery
 	// always uses StreamLLMToFinalAnswer, without host retries or fallback; the
@@ -421,11 +427,11 @@ func resolveRunReasoning(cfg Config, streamsFinal bool) (loom.Reasoning, loom.Re
 		if _, err := loom.ResolveModelReasoning(provider, modelName, cfg.Model.Capabilities(), reasoning); err != nil {
 			return loom.Reasoning{}, loom.Reasoning{}, err
 		}
-		minimized, err := minimizeFinalReasoning(cfg.Model.Capabilities(), reasoning)
+		chosen, err := finalRoundReasoning(cfg, reasoning)
 		if err != nil {
-			return loom.Reasoning{}, loom.Reasoning{}, fmt.Errorf("react: final reasoning: %w", err)
+			return loom.Reasoning{}, loom.Reasoning{}, err
 		}
-		finalReasoning = minimized
+		finalReasoning = chosen
 		if _, resolveModelReasoningErr := loom.ResolveModelReasoning(provider, modelName, cfg.Model.Capabilities(), finalReasoning); resolveModelReasoningErr != nil {
 			return loom.Reasoning{}, loom.Reasoning{}, fmt.Errorf("react: final reasoning: %w", resolveModelReasoningErr)
 		}
@@ -434,6 +440,19 @@ func resolveRunReasoning(cfg Config, streamsFinal bool) (loom.Reasoning, loom.Re
 		reasoning.Mode = loom.ReasoningModeEnabled
 	}
 	return reasoning, finalReasoning, nil
+}
+
+// finalRoundReasoning keeps the configured reasoning under KeepFinalReasoning
+// and otherwise lowers it to the cheapest legal setting.
+func finalRoundReasoning(cfg Config, reasoning loom.Reasoning) (loom.Reasoning, error) {
+	if cfg.KeepFinalReasoning {
+		return reasoning, nil
+	}
+	minimized, err := minimizeFinalReasoning(cfg.Model.Capabilities(), reasoning)
+	if err != nil {
+		return loom.Reasoning{}, fmt.Errorf("react: final reasoning: %w", err)
+	}
+	return minimized, nil
 }
 
 // runTools snapshots the registry metadata for one run and classifies free and
