@@ -647,7 +647,8 @@ func TestStoreContract(t *testing.T) {
 `MaxPrefixToolCallRetries` 次,之后退回一次不带工具的请求;流式正文已经开始时,其后的工具调用
 被丢弃,正文照常提交。模型连续调用已收回的工具达到 `MaxConsecutiveRefusals` 时,按 `tool_budget`
 结束工具阶段,而不是让运行失败。`Result.FinalTools` 是产出最终答案那次请求携带的工具,接着 `Messages`
-继续调用时带上它即可沿用同一前缀。
+继续调用时带上它即可沿用同一前缀。`Config.KeepFinalReasoning` 让最终轮沿用配置的推理而不是降到最低:
+按推理模式渲染历史的供应商在最终轮切换推理时,即使消息和工具相同,缓存也会断开。
 
 必须落库时设置 `RunOptions.StrictSink: true`。截断、内容过滤、取消、流中断、空答案、
 缺少正常结束标记,以及最终轮意外调用工具,都不能提交成功答案;已输出的片段保留对应
