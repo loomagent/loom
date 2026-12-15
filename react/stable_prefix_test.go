@@ -165,3 +165,24 @@ func TestBufferedStableToolPrefixSoftLandingRunsNoTool(t *testing.T) {
 		t.Fatal("the reminder must reach the retried request and the result history")
 	}
 }
+
+// A model that keeps calling an exhausted tool it can still see ends the tool
+// phase as a budget boundary would, and the user still gets an answer.
+func TestUserRepeatedCallsToWithdrawnToolEndTheToolPhase(t *testing.T) {
+	t.Parallel()
+	lookupCalls, terminalCalls := 0, 0
+	model := stableModel(
+		callResponse("c1", "lookup"),
+		callResponse("c2", "lookup"),
+		callResponse("c3", "lookup"),
+		callResponse("c4", "lookup"),
+		answerResponse("the answer"),
+	)
+	_, result, err := runStableToFinalAnswer(t, stableConfig(model, loom.NewToolRegistry(countingLookup(&lookupCalls), terminalTool(&terminalCalls))))
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(model.requests) != 5 || terminalCalls != 0 || lookupCalls != 1 || result.FinalizationReason != "tool_budget" || result.FinalContent != "the answer" || !result.SoftLanded {
+		t.Fatalf("lookup=%d result=%+v", lookupCalls, result)
+	}
+}

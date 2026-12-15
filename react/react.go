@@ -74,7 +74,9 @@ type Config struct {
 	// is asked again with PrefixToolCallPrompt appended, up to
 	// MaxPrefixToolCallRetries times, before one last request without tools. A
 	// streamed final answer that has already started is kept, and calls after
-	// it are discarded.
+	// it are discarded. A model that keeps calling withdrawn tools until
+	// MaxConsecutiveRefusals ends the tool phase with reason tool_budget
+	// instead of failing the run.
 	StableToolPrefix bool
 	// PrefixToolCallPrompt is appended as a system message when a tool-free
 	// round under StableToolPrefix called a tool. Empty uses a default sentence.
@@ -804,6 +806,14 @@ func (r *runner) handleToolCalls(ctx context.Context, step uint64, state State, 
 		return nil, false, nil
 	}
 	r.refusedInARow++
+	if r.refusedInARow >= r.maxRefusals && r.cfg.StableToolPrefix && (lastRefusal == "tool_budget_exhausted" || lastRefusal == "tool_not_available") {
+		// Under StableToolPrefix the withdrawn tools stay defined, so a model that keeps
+		// calling them is what a hidden tool used to prevent: end the tool phase as the
+		// budget boundary would, instead of failing the run.
+		r.finalizationReason = "tool_budget"
+		r.refusedInARow = 0
+		return nil, false, nil
+	}
 	if r.refusedInARow >= r.maxRefusals {
 		return nil, true, fmt.Errorf("%s: step %d: %w", r.purpose, step+1, &RefusedBatchesError{Refusals: r.refusedInARow, Reason: lastRefusal})
 	}

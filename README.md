@@ -775,7 +775,9 @@ plan has no tools (the final round in particular) carries them with
 any answer text is discarded and the round is asked again with
 `PrefixToolCallPrompt` appended, up to `MaxPrefixToolCallRetries` times, before a
 last request without tools; once a streamed answer has started, later calls are
-discarded and the answer commits. `Result.FinalTools` names the tools of the
+discarded and the answer commits. A model that keeps calling withdrawn tools
+until `MaxConsecutiveRefusals` ends the tool phase with reason `tool_budget`
+instead of failing the run. `Result.FinalTools` names the tools of the
 request that produced the answer, so a follow-up call on `Messages` can reuse the
 same prefix.
 If reasoning resumes after content, it is streamed as another reasoning item.

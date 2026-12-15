@@ -645,7 +645,8 @@ func TestStoreContract(t *testing.T) {
 计划里没有工具的轮次(典型是最终轮)只为前缀携带工具、`tool_choice=auto`,从不执行。模型在
 写出正文之前调用工具时,本次调用被丢弃,追加 `PrefixToolCallPrompt` 后重问,至多
 `MaxPrefixToolCallRetries` 次,之后退回一次不带工具的请求;流式正文已经开始时,其后的工具调用
-被丢弃,正文照常提交。`Result.FinalTools` 是产出最终答案那次请求携带的工具,接着 `Messages`
+被丢弃,正文照常提交。模型连续调用已收回的工具达到 `MaxConsecutiveRefusals` 时,按 `tool_budget`
+结束工具阶段,而不是让运行失败。`Result.FinalTools` 是产出最终答案那次请求携带的工具,接着 `Messages`
 继续调用时带上它即可沿用同一前缀。
 
 必须落库时设置 `RunOptions.StrictSink: true`。截断、内容过滤、取消、流中断、空答案、
