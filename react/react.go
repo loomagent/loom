@@ -259,6 +259,9 @@ func (e *RefusedBatchesError) Error() string {
 // defaultMaxConsecutiveRefusals is the bound a run uses when the caller sets none.
 const defaultMaxConsecutiveRefusals = 3
 
+// reasonToolBudget is the FinalizationReason of a run whose research budget ended the tool phase.
+const reasonToolBudget = "tool_budget"
+
 // defaultMaxPrefixToolCallRetries is the bound a run uses when the caller sets none.
 const defaultMaxPrefixToolCallRetries = 2
 
@@ -568,7 +571,7 @@ func (r *runner) softLandingPrompt(deadlineNear bool) string {
 }
 
 func (r *runner) budgetBoundary(plan *StepPlan) string {
-	r.finalizationReason = "tool_budget"
+	r.finalizationReason = reasonToolBudget
 	if len(r.allTools) == 0 {
 		r.finalizationReason = "no_tools"
 	}
@@ -722,7 +725,7 @@ func (r *runner) finalResult(step uint64, plan StepPlan, response *loom.ChatResp
 		FinalAnswerCommitted: r.finalWriter != nil,
 		FinalizationReason:   r.finalizationReason,
 		Messages:             appendResponse(plan.Messages, response),
-		SoftLanded:           (r.finalWriter == nil && !r.toolPhaseEnded) || r.finalizationReason == "step_limit" || r.finalizationReason == "deadline" || r.finalizationReason == "tool_budget",
+		SoftLanded:           (r.finalWriter == nil && !r.toolPhaseEnded) || r.finalizationReason == "step_limit" || r.finalizationReason == "deadline" || r.finalizationReason == reasonToolBudget,
 		Steps:                step + 1,
 		ToolPhaseEnded:       true,
 		EndedByTool:          r.endedByTool,
@@ -806,11 +809,11 @@ func (r *runner) handleToolCalls(ctx context.Context, step uint64, state State, 
 		return nil, false, nil
 	}
 	r.refusedInARow++
-	if r.refusedInARow >= r.maxRefusals && r.cfg.StableToolPrefix && (lastRefusal == "tool_budget_exhausted" || lastRefusal == "tool_not_available") {
+	if r.refusedInARow >= r.maxRefusals && r.cfg.StableToolPrefix && (lastRefusal == refusalBudgetExhausted || lastRefusal == refusalNotAvailable) {
 		// Under StableToolPrefix the withdrawn tools stay defined, so a model that keeps
 		// calling them is what a hidden tool used to prevent: end the tool phase as the
 		// budget boundary would, instead of failing the run.
-		r.finalizationReason = "tool_budget"
+		r.finalizationReason = reasonToolBudget
 		r.refusedInARow = 0
 		return nil, false, nil
 	}

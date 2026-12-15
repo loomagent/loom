@@ -19,8 +19,8 @@ func callResponse(id, name string) *loom.ChatResponse {
 	return &loom.ChatResponse{ToolCalls: []loom.ToolCall{{ID: id, Name: name, Arguments: ""}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: zeroUsage(), Model: ""}
 }
 
-func answerResponse(text string) *loom.ChatResponse {
-	return &loom.ChatResponse{Content: text, FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: zeroUsage(), Model: ""}
+func answerResponse() *loom.ChatResponse {
+	return &loom.ChatResponse{Content: "the answer", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: zeroUsage(), Model: ""}
 }
 
 func stableModel(responses ...*loom.ChatResponse) *scriptedModel {
@@ -78,7 +78,7 @@ func TestUserStableToolPrefixKeepsEveryRequestOnOneToolList(t *testing.T) {
 		callResponse("c2", "lookup"),
 		callResponse("c3", "finalize_answer"),
 		callResponse("c4", "lookup"),
-		answerResponse("the answer"),
+		answerResponse(),
 	)
 	turn, result, err := runStableToFinalAnswer(t, stableConfig(model, loom.NewToolRegistry(countingLookup(&lookupCalls), terminalTool(&terminalCalls))))
 	if err != nil {
@@ -121,7 +121,7 @@ func TestUserStableToolPrefixFallsBackToToolFreeFinalRound(t *testing.T) {
 		callResponse("c2", "finalize_answer"),
 		callResponse("c3", "finalize_answer"),
 		callResponse("c4", "finalize_answer"),
-		answerResponse("the answer"),
+		answerResponse(),
 	)
 	_, result, err := runStableToFinalAnswer(t, stableConfig(model, loom.NewToolRegistry(terminalTool(&terminalCalls))))
 	if err != nil {
@@ -143,7 +143,7 @@ func TestBufferedStableToolPrefixSoftLandingRunsNoTool(t *testing.T) {
 	model := stableModel(
 		callResponse("c1", "lookup"),
 		callResponse("c2", "lookup"),
-		answerResponse("the answer"),
+		answerResponse(),
 	)
 	cfg := stableConfig(model, loom.NewToolRegistry(countingLookup(&lookupCalls)))
 	cfg.MaxToolCalls = 0
@@ -176,7 +176,7 @@ func TestUserRepeatedCallsToWithdrawnToolEndTheToolPhase(t *testing.T) {
 		callResponse("c2", "lookup"),
 		callResponse("c3", "lookup"),
 		callResponse("c4", "lookup"),
-		answerResponse("the answer"),
+		answerResponse(),
 	)
 	_, result, err := runStableToFinalAnswer(t, stableConfig(model, loom.NewToolRegistry(countingLookup(&lookupCalls), terminalTool(&terminalCalls))))
 	if err != nil {

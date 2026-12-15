@@ -9,6 +9,12 @@ import (
 	"github.com/loomagent/loom"
 )
 
+// Refusal codes written into the results of calls that did not run.
+const (
+	refusalBudgetExhausted = "tool_budget_exhausted"
+	refusalNotAvailable    = "tool_not_available"
+)
+
 // ErrInvalidToolExecution means a host scheduler broke the result identity contract.
 var ErrInvalidToolExecution = errors.New("invalid tool executor results")
 
@@ -62,13 +68,13 @@ func executeStepTools(ctx context.Context, w loom.Writer, state State, cfg Confi
 // reason when the call cannot run in this step.
 func admitToolCall(call loom.ToolCall, cfg Config, registry *loom.ToolRegistry, total *uint64, rounds uint64, uses map[string]uint64, free map[string]bool) (string, string) {
 	if why := toolBudgetReason(call.Name, cfg, *total, rounds, uses, free); why != "" {
-		return "tool_budget_exhausted", why
+		return refusalBudgetExhausted, why
 	}
 	if _, ok := registry.Lookup(call.Name); !ok {
-		return "tool_not_available", fmt.Sprintf("tool %q not registered for this step", call.Name)
+		return refusalNotAvailable, fmt.Sprintf("tool %q not registered for this step", call.Name)
 	}
 	if reserveToolWhy := reserveTool(call.Name, cfg, total, rounds, uses, free); reserveToolWhy != "" {
-		return "tool_budget_exhausted", reserveToolWhy
+		return refusalBudgetExhausted, reserveToolWhy
 	}
 	return "", ""
 }
