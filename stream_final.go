@@ -28,6 +28,15 @@ var ErrEmptyFinalAnswer = errors.New("loom: the model returned an empty final an
 // before committing. On error the partial items remain available, but the answer
 // is not committed. Use RunOptions.StrictSink for mandatory persistence.
 // This helper does not retry a partially delivered answer.
+//
+// Tools may stay attached with ToolChoice auto (or nil) only to keep the prompt
+// prefix identical to the earlier tool rounds, so providers that render tool
+// definitions into the prompt can reuse their prompt cache. Such tools are never
+// executed. A tool call before any answer text returns ErrToolCallInFinalAnswer
+// with nothing committed and any reasoning item completed, so the caller can ask
+// again; once answer text has started, tool call deltas are discarded and a
+// tool_calls finish counts as a normal stop. A request without tools keeps the
+// strict contract: any tool call fails the answer.
 func StreamLLMToFinalAnswer(ctx context.Context, w TurnWriter, purpose string, model ChatModel, req ChatRequest) (response *ChatResponse, retErr error) { //nolint:nonamedreturns // the deferred span reads both results, and the result names are part of the documented signature
 	captureContent, err := checkFinalAnswerCall(ctx, w, model, req)
 	if err != nil {
@@ -61,6 +70,8 @@ func StreamLLMToFinalAnswer(ctx context.Context, w TurnWriter, purpose string, m
 		pending:       nil,
 		firstContent:  "",
 		answer:        nil,
+		prefixTools:   len(req.Tools) > 0,
+		toolCalled:    false,
 	}
 	// Settle usage before the final answer commits. The deferred call also covers
 	// failures while opening or consuming a stream, without counting usage twice.
@@ -68,6 +79,9 @@ func StreamLLMToFinalAnswer(ctx context.Context, w TurnWriter, purpose string, m
 
 	if consumeErr := f.consume(ctx, nil); consumeErr != nil {
 		return response, consumeErr
+	}
+	if f.toolCalled {
+		return response, f.drain()
 	}
 	if f.firstContent == "" {
 		return response, f.finish(ctx)
@@ -85,7 +99,10 @@ func checkFinalAnswerCall(ctx context.Context, w TurnWriter, model ChatModel, re
 	if w == nil || model == nil {
 		return false, errors.New("loom.StreamLLMToFinalAnswer: writer and model are required")
 	}
-	if len(req.Tools) != 0 || (req.ToolChoice != nil && req.ToolChoice.Mode != ToolChoiceNone) {
+	if req.ToolChoice != nil && (req.ToolChoice.Mode == ToolChoiceRequired || req.ToolChoice.Mode == ToolChoiceSpecific) {
+		return false, errors.New("loom.StreamLLMToFinalAnswer: request must not require a tool call")
+	}
+	if len(req.Tools) == 0 && req.ToolChoice != nil && req.ToolChoice.Mode != ToolChoiceNone {
 		return false, errors.New("loom.StreamLLMToFinalAnswer: request must disable tools")
 	}
 	if err := ValidateChatRequest(req); err != nil {
@@ -133,6 +150,11 @@ type finalAnswerStreamer struct {
 	// firstContent holds the first content frame while the answer item opens.
 	firstContent string
 	answer       FinalAnswerStream
+	// prefixTools reports tools attached only for a stable prompt prefix.
+	prefixTools bool
+	// toolCalled reports a prefix-only tool call before any answer text; the
+	// stream stops there and nothing is committed.
+	toolCalled bool
 }
 
 // settle copies the accumulated output into response and reports usage once.
@@ -217,7 +239,16 @@ func (f *finalAnswerStreamer) apply(ctx context.Context, rs ReasoningStream, chu
 		f.response.Model = chunk.Model
 	}
 	if len(chunk.ToolCallDeltas) > 0 {
-		return false, ErrToolCallInFinalAnswer
+		if !f.prefixTools {
+			return false, ErrToolCallInFinalAnswer
+		}
+		if f.answer == nil {
+			// Stop before any answer opens; the reasoning item, if any, completes.
+			f.toolCalled = true
+			return true, nil
+		}
+		// The answer is already being delivered: the call is discarded, not executed.
+		return false, nil
 	}
 	if len(chunk.ReasoningDetails) > 0 {
 		var elements []jsontext.Value
@@ -263,10 +294,40 @@ func (f *finalAnswerStreamer) deliver(ctx context.Context, fs FinalAnswerStream)
 	return f.finish(ctx)
 }
 
+// drain reads the rest of a response that called a prefix-only tool, so its
+// usage is still reported, and returns ErrToolCallInFinalAnswer.
+func (f *finalAnswerStreamer) drain() error {
+	for {
+		chunk, eof, err := f.nextChunk()
+		if eof {
+			return ErrToolCallInFinalAnswer
+		}
+		if err != nil {
+			return err
+		}
+		if chunk == nil {
+			continue
+		}
+		if chunk.Usage != nil {
+			f.usage = chunk.Usage
+		}
+		if chunk.FinishReason != "" {
+			f.response.FinishReason = chunk.FinishReason
+		}
+		if chunk.Model != "" {
+			f.response.Model = chunk.Model
+		}
+	}
+}
+
 func (f *finalAnswerStreamer) finish(ctx context.Context) error {
 	f.settle(ctx)
 	if writeErr := finalStreamWriteError(ctx, f.w); writeErr != nil {
 		return writeErr
+	}
+	if f.prefixTools && f.answer != nil && f.response.FinishReason == FinishReasonToolCalls {
+		// Discarded prefix-only tool calls ended an answer that is already delivered.
+		f.response.FinishReason = FinishReasonStop
 	}
 	return validateFinalAnswer(f.response)
 }

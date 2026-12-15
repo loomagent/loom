@@ -763,6 +763,23 @@ It opens a reasoning item only when reasoning arrives, and opens the final answe
 on its first content delta. Both channels reach `Sink.ItemDelta` before reading
 the next model frame. Neither the full reasoning nor the full answer is buffered
 before delivery. The complete texts remain available in the returned response.
+
+`Config.StableToolPrefix` sends the whole registry, in registry order, with every
+request of a run, the final round included. Providers that render tool
+definitions into the prompt then see one prefix for the whole run, so neither a
+budget withdrawing a tool nor the final round dropping them breaks the prompt
+cache at the tool definitions. The plan still decides what may run: a call to a
+tool outside it is refused at execution with its budget reason, and a round whose
+plan has no tools (the final round in particular) carries them with
+`tool_choice=auto` only for the prefix and never executes one. A call made before
+any answer text is discarded and the round is asked again with
+`PrefixToolCallPrompt` appended, up to `MaxPrefixToolCallRetries` times, before a
+last request without tools; once a streamed answer has started, later calls are
+discarded and the answer commits. A model that keeps calling withdrawn tools
+until `MaxConsecutiveRefusals` ends the tool phase with reason `tool_budget`
+instead of failing the run. `Result.FinalTools` names the tools of the
+request that produced the answer, so a follow-up call on `Messages` can reuse the
+same prefix.
 If reasoning resumes after content, it is streamed as another reasoning item.
 
 Use `RunOptions.StrictSink: true` when persistence is mandatory. Truncation,

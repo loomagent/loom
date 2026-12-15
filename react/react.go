@@ -32,7 +32,8 @@ type Config struct {
 	MaxSteps uint64
 	// MaxToolRounds limits batches that reserve at least one billable tool.
 	// Free-only, terminal and entirely refused batches do not consume rounds.
-	// Exhaustion hides billable tools, leaving free helpers and terminals available.
+	// Exhaustion withdraws billable tools from the plan, leaving free helpers and
+	// terminals available; StableToolPrefix decides whether they stay on the wire.
 	// Zero means unlimited. Use MaxSteps independently to bound all model rounds.
 	MaxToolRounds uint64
 	// MaxToolCalls limits billable tool reservations across the run.
@@ -59,8 +60,35 @@ type Config struct {
 	// Purpose prefixes model call span names and errors.
 	Purpose string
 
+	// StableToolPrefix sends the whole registry, in registry order, with every
+	// request of the run, including the final round. Providers that render tool
+	// definitions into the prompt then see one unchanged prefix for the whole run
+	// and keep hitting their prompt cache, instead of recomputing everything when
+	// a budget withdraws a tool or the final round drops them all.
+	//
+	// What the model may call is still the plan: a call to a tool outside it is
+	// refused at execution with its budget reason, and a round whose plan has no
+	// tools (the final round in particular) carries them with ToolChoice auto
+	// only for the prefix. Such a round never executes a tool: when the model
+	// calls one before writing any answer, the call is discarded and the round
+	// is asked again with PrefixToolCallPrompt appended, up to
+	// MaxPrefixToolCallRetries times, before one last request without tools. A
+	// streamed final answer that has already started is kept, and calls after
+	// it are discarded. A model that keeps calling withdrawn tools until
+	// MaxConsecutiveRefusals ends the tool phase with reason tool_budget
+	// instead of failing the run.
+	StableToolPrefix bool
+	// PrefixToolCallPrompt is appended as a system message when a tool-free
+	// round under StableToolPrefix called a tool. Empty uses a default sentence.
+	PrefixToolCallPrompt string
+	// MaxPrefixToolCallRetries bounds the retries of a tool-free round that
+	// called a tool under StableToolPrefix. Zero uses
+	// defaultMaxPrefixToolCallRetries.
+	MaxPrefixToolCallRetries uint64
+
 	// CallModel replaces research/buffered calls only. Final streamed delivery
-	// always uses StreamLLMToFinalAnswer, without host retries or fallback.
+	// always uses StreamLLMToFinalAnswer, without host retries or fallback; the
+	// only repeat is the StableToolPrefix retry of a discarded tool call.
 	CallModel ModelCaller
 	// PrepareModelCallContext runs after policies have determined the final phase,
 	// immediately before either the custom caller or streamed final delivery. It
@@ -209,6 +237,10 @@ type Result struct {
 	// EndedByTool names the terminal tool that ended the phase. It is empty for
 	// natural finishes, policy stops, and budget boundaries.
 	EndedByTool string
+	// FinalTools are the tool definitions carried by the request that produced
+	// FinalContent. A later call that continues from Messages with the same
+	// tools reuses the prompt prefix. It is empty when that request had none.
+	FinalTools []loom.ToolInfo
 }
 
 // RefusedBatchesError reports that consecutive batches were refused without executing anything, so
@@ -226,6 +258,15 @@ func (e *RefusedBatchesError) Error() string {
 
 // defaultMaxConsecutiveRefusals is the bound a run uses when the caller sets none.
 const defaultMaxConsecutiveRefusals = 3
+
+// reasonToolBudget is the FinalizationReason of a run whose research budget ended the tool phase.
+const reasonToolBudget = "tool_budget"
+
+// defaultMaxPrefixToolCallRetries is the bound a run uses when the caller sets none.
+const defaultMaxPrefixToolCallRetries = 2
+
+// defaultPrefixToolCallPrompt answers a tool call in a round whose tools are only a prompt prefix.
+const defaultPrefixToolCallPrompt = "No tool can be called in this round; that tool call was not executed. Do not call any tool. Write the answer now from the information already gathered."
 
 // ErrToolCallInFinalPhase reports a model that asked for a tool in a round that has none. The
 // final phase removes tools precisely so the answer cannot be interleaved with one, so the call
@@ -298,7 +339,9 @@ type runner struct {
 	// tool on its own, and a tool-free soft landing would bypass it.
 	hasPhaseEnd bool
 
-	refusedInARow      uint64
+	refusedInARow uint64
+	// lastRequestTools are the tool definitions of the latest model request.
+	lastRequestTools   []loom.ToolInfo
 	toolPhaseEnded     bool
 	endedByTool        string
 	finalizationReason string
@@ -341,6 +384,7 @@ func newRunner(w loom.Writer, finalWriter loom.TurnWriter, cfg Config) (*runner,
 		maxRefusals:        maxRefusals,
 		hasPhaseEnd:        len(terminalTools) > 0,
 		refusedInARow:      0,
+		lastRequestTools:   nil,
 		toolPhaseEnded:     false,
 		endedByTool:        "",
 		finalizationReason: "",
@@ -434,7 +478,7 @@ func (r *runner) runStep(ctx context.Context, step uint64) (*Result, bool, error
 	}
 	state.Messages = append([]loom.Message(nil), plan.Messages...)
 
-	response, err := r.callModel(ctx, step, state, plan)
+	response, err := r.callModel(ctx, step, state, &plan)
 	if err != nil {
 		return nil, true, err
 	}
@@ -527,7 +571,7 @@ func (r *runner) softLandingPrompt(deadlineNear bool) string {
 }
 
 func (r *runner) budgetBoundary(plan *StepPlan) string {
-	r.finalizationReason = "tool_budget"
+	r.finalizationReason = reasonToolBudget
 	if len(r.allTools) == 0 {
 		r.finalizationReason = "no_tools"
 	}
@@ -565,8 +609,10 @@ func (r *runner) sealFinalPlan(plan *StepPlan, finalPrompt string) {
 }
 
 // callModel sends the planned request through final delivery, the host caller
-// or the default streamed call, and validates the response.
-func (r *runner) callModel(ctx context.Context, step uint64, state State, plan StepPlan) (*loom.ChatResponse, error) {
+// or the default streamed call, and validates the response. Under
+// StableToolPrefix a tool-free plan is retried in place when the model calls a
+// prefix-only tool; plan.Messages then also carries the appended reminders.
+func (r *runner) callModel(ctx context.Context, step uint64, state State, plan *StepPlan) (*loom.ChatResponse, error) {
 	stepPurpose := fmt.Sprintf("%s.step_%d", r.purpose, step+1)
 	requestReasoning := r.reasoning
 	if plan.IsFinalStep && r.finalWriter != nil {
@@ -584,22 +630,57 @@ func (r *runner) callModel(ctx context.Context, step uint64, state State, plan S
 		ResponseFormat:   "",
 		StructuredOutput: nil,
 	}
+	prefixOnly := false
+	if r.cfg.StableToolPrefix && len(r.allTools) > 0 {
+		prefixOnly = len(plan.Tools) == 0
+		request.Tools = r.allTools
+		if request.ToolChoice == nil || request.ToolChoice.Mode == loom.ToolChoiceNone {
+			request.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceAuto, Name: ""}
+		}
+	}
 	callCtx, err := r.modelCallContext(ctx, step, stepPurpose, plan.IsFinalStep)
 	if err != nil {
 		return nil, err
 	}
-	var response *loom.ChatResponse
+	retries := r.cfg.MaxPrefixToolCallRetries
+	if retries == 0 {
+		retries = defaultMaxPrefixToolCallRetries
+	}
+	for attempt := uint64(0); ; attempt++ {
+		r.lastRequestTools = request.Tools
+		response, callErr := r.callOnce(callCtx, state, stepPurpose, plan.IsFinalStep, request)
+		calledPrefixTool := prefixOnly && (errors.Is(callErr, loom.ErrToolCallInFinalAnswer) || callErr == nil && response != nil && len(response.ToolCalls) > 0)
+		if !calledPrefixTool {
+			plan.Messages = request.Messages
+			if callErr != nil {
+				return nil, fmt.Errorf("%s: step %d model: %w", r.purpose, step+1, callErr)
+			}
+			return r.validateResponse(step, response)
+		}
+		if attempt >= retries {
+			// The prefix keeps being mistaken for an invitation: give up the
+			// cache for this round and send it without tools.
+			prefixOnly = false
+			request.Tools = nil
+			request.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceNone, Name: ""}
+			continue
+		}
+		request.Messages = append(append([]loom.Message(nil), request.Messages...), systemMessage(r.prefixToolCallPrompt()))
+	}
+}
+
+func (r *runner) callOnce(ctx context.Context, state State, stepPurpose string, isFinalStep bool, request loom.ChatRequest) (*loom.ChatResponse, error) {
 	switch {
-	case plan.IsFinalStep && r.finalWriter != nil:
-		response, err = loom.StreamLLMToFinalAnswer(callCtx, r.finalWriter, stepPurpose, r.cfg.Model, request)
+	case isFinalStep && r.finalWriter != nil:
+		return loom.StreamLLMToFinalAnswer(ctx, r.finalWriter, stepPurpose, r.cfg.Model, request)
 	case r.cfg.CallModel != nil:
-		response, err = r.cfg.CallModel(callCtx, r.w, state, stepPurpose, r.cfg.Model, request)
+		return r.cfg.CallModel(ctx, r.w, state, stepPurpose, r.cfg.Model, request)
 	default:
-		response, err = streamWithSensitiveFallback(callCtx, r.w, stepPurpose, r.cfg.Model, request, r.cfg.SensitiveFallback)
+		return streamWithSensitiveFallback(ctx, r.w, stepPurpose, r.cfg.Model, request, r.cfg.SensitiveFallback)
 	}
-	if err != nil {
-		return nil, fmt.Errorf("%s: step %d model: %w", r.purpose, step+1, err)
-	}
+}
+
+func (r *runner) validateResponse(step uint64, response *loom.ChatResponse) (*loom.ChatResponse, error) {
 	if response == nil {
 		return nil, fmt.Errorf("%s: model returned nil response", r.purpose)
 	}
@@ -607,6 +688,13 @@ func (r *runner) callModel(ctx context.Context, step uint64, state State, plan S
 		return nil, fmt.Errorf("%s: step %d: %w", r.purpose, step+1, validateFinishReasonErr)
 	}
 	return response, nil
+}
+
+func (r *runner) prefixToolCallPrompt() string {
+	if prompt := strings.TrimSpace(r.cfg.PrefixToolCallPrompt); prompt != "" {
+		return prompt
+	}
+	return defaultPrefixToolCallPrompt
 }
 
 func (r *runner) modelCallContext(ctx context.Context, step uint64, stepPurpose string, isFinalStep bool) (context.Context, error) {
@@ -637,10 +725,11 @@ func (r *runner) finalResult(step uint64, plan StepPlan, response *loom.ChatResp
 		FinalAnswerCommitted: r.finalWriter != nil,
 		FinalizationReason:   r.finalizationReason,
 		Messages:             appendResponse(plan.Messages, response),
-		SoftLanded:           (r.finalWriter == nil && !r.toolPhaseEnded) || r.finalizationReason == "step_limit" || r.finalizationReason == "deadline" || r.finalizationReason == "tool_budget",
+		SoftLanded:           (r.finalWriter == nil && !r.toolPhaseEnded) || r.finalizationReason == "step_limit" || r.finalizationReason == "deadline" || r.finalizationReason == reasonToolBudget,
 		Steps:                step + 1,
 		ToolPhaseEnded:       true,
 		EndedByTool:          r.endedByTool,
+		FinalTools:           r.lastRequestTools,
 	}, nil
 }
 
@@ -666,7 +755,7 @@ func (r *runner) handleFinish(ctx context.Context, step uint64, state State, pla
 		r.finalizationReason = "natural_finish"
 		return nil, false, nil
 	}
-	return &Result{FinalContent: response.Content, Messages: appendResponse(plan.Messages, response), Steps: step + 1, FinalAnswerCommitted: false, FinalizationReason: "", SoftLanded: false, ToolPhaseEnded: false, EndedByTool: ""}, true, nil
+	return &Result{FinalContent: response.Content, Messages: appendResponse(plan.Messages, response), Steps: step + 1, FinalAnswerCommitted: false, FinalizationReason: "", SoftLanded: false, ToolPhaseEnded: false, EndedByTool: "", FinalTools: r.lastRequestTools}, true, nil
 }
 
 // applyFinishPolicies reports whether a finish policy rejected the finish, in
@@ -720,6 +809,14 @@ func (r *runner) handleToolCalls(ctx context.Context, step uint64, state State, 
 		return nil, false, nil
 	}
 	r.refusedInARow++
+	if r.refusedInARow >= r.maxRefusals && r.cfg.StableToolPrefix && (lastRefusal == refusalBudgetExhausted || lastRefusal == refusalNotAvailable) {
+		// Under StableToolPrefix the withdrawn tools stay defined, so a model that keeps
+		// calling them is what a hidden tool used to prevent: end the tool phase as the
+		// budget boundary would, instead of failing the run.
+		r.finalizationReason = reasonToolBudget
+		r.refusedInARow = 0
+		return nil, false, nil
+	}
 	if r.refusedInARow >= r.maxRefusals {
 		return nil, true, fmt.Errorf("%s: step %d: %w", r.purpose, step+1, &RefusedBatchesError{Refusals: r.refusedInARow, Reason: lastRefusal})
 	}
@@ -779,7 +876,7 @@ func (r *runner) applyAfterToolsPolicies(ctx context.Context, step uint64, state
 			continue
 		}
 		if r.finalWriter == nil {
-			return &Result{FinalContent: decision.FinalContent, Messages: r.msgs, Steps: step + 1, FinalAnswerCommitted: false, FinalizationReason: "", SoftLanded: false, ToolPhaseEnded: false, EndedByTool: ""}, true, nil
+			return &Result{FinalContent: decision.FinalContent, Messages: r.msgs, Steps: step + 1, FinalAnswerCommitted: false, FinalizationReason: "", SoftLanded: false, ToolPhaseEnded: false, EndedByTool: "", FinalTools: nil}, true, nil
 		}
 		if decision.FinalContent != "" {
 			r.msgs = append(r.msgs, loom.Message{Role: loom.RoleAssistant, Parts: []loom.ContentPart{loom.TextPart(decision.FinalContent)}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""})

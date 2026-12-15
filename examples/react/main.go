@@ -74,7 +74,7 @@ func main() {
 			StepPolicies:              nil,
 			AfterToolsPolicies:        nil,
 			FinishPolicies:            nil,
-			TransformToolResults:      nil,
+			TransformToolResults:      nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0,
 		})
 		return err
 	}, loom.RunOptions{
