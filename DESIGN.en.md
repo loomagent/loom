@@ -789,6 +789,17 @@ canonical answer, and rewriting a draft does not reopen the tool phase. If the f
 streams a final answer itself, that must be an explicit choice: once the first delta is public, whole
 -text replacement can no longer be promised without a retraction mechanism.
 
+**A final round without answer text is asked once more.** When a streamed final round ends
+normally without a single answer delta (observed: Ark deepseek wrote the whole report into the
+reasoning and left the answer empty), the reasoning has been delivered as reasoning but no answer
+item was ever opened, so neither "commit at most once" nor "no retraction after the first public
+delta" is touched. The request is repeated unchanged with one appended reminder, once; the
+reasoning configuration stays as configured (changing it implicitly would also break the cache for
+that request). Whitespace-only content has already opened an answer item and is excluded; a second
+empty reply fails as an empty answer. A natural finish without answer text in a tool round likewise
+leaves no draft and enters the final round. Hosts cannot replay the streamed final round, so this
+belongs in the framework.
+
 **More runs, and what they do not prove** (25 in total: three or four models across four task
 shapes, only **one** of which carries a side-effecting tool): one mixed batch appeared, bundling the
 read-only calculator with the terminal tool. Read it with its limits: 1/25 has a 95% interval of

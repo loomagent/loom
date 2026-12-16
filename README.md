@@ -752,6 +752,8 @@ The final phase starts after a successful terminal tool, an accepted natural
 finish, an after-tools stop, or a research budget boundary. A natural answer is
 kept as an **undelivered draft** in model context, then regenerated in the final
 round; this costs another model call but makes its first content delta streamable.
+A natural finish without any answer text (typically a reply written into the
+reasoning) leaves no draft and goes straight to the final round.
 No terminal tool call is fabricated. `Result.FinalizationReason` identifies the
 transition, and `EndedByTool` is set only for an actual successful terminal tool.
 Choose this entry point only when natural finalization is allowed; keep `Run`
@@ -783,6 +785,16 @@ same prefix. The final round sends the same `Config.Reasoning` as the tool
 rounds: providers that render history per reasoning mode would otherwise break
 the cache at the final round even when messages and tools are identical.
 If reasoning resumes after content, it is streamed as another reasoning item.
+
+A streamed final round that ends normally without a single answer delta,
+typically because the model wrote its whole reply into the reasoning, is asked
+once more: the reasoning stays delivered as reasoning, the request is repeated
+unchanged with `EmptyAnswerPrompt` appended, and only that second reply can
+become the answer. No answer item was opened, so nothing is retracted and the
+Turn still carries one answer. Content that is only whitespace has already
+opened an answer item and fails as before, as does a second empty reply.
+`Result.EmptyAnswerRetries` and `Result.PrefixToolCallRetries` count these
+re-asks.
 
 Use `RunOptions.StrictSink: true` when persistence is mandatory. Truncation,
 content filtering, cancellation, stream failures, empty answers, missing normal

@@ -84,6 +84,12 @@ type Config struct {
 	// called a tool under StableToolPrefix. Zero uses
 	// defaultMaxPrefixToolCallRetries.
 	MaxPrefixToolCallRetries uint64
+	// EmptyAnswerPrompt is appended as a system message when a streamed final
+	// round ended normally without any answer text, typically with the whole
+	// reply in the reasoning. The round is then asked once more, otherwise
+	// unchanged; no answer item was opened, so nothing has to be retracted.
+	// Empty uses a default sentence.
+	EmptyAnswerPrompt string
 
 	// CallModel replaces research/buffered calls only. Final streamed delivery
 	// always uses StreamLLMToFinalAnswer, without host retries or fallback; the
@@ -240,6 +246,12 @@ type Result struct {
 	// FinalContent. A later call that continues from Messages with the same
 	// tools reuses the prompt prefix. It is empty when that request had none.
 	FinalTools []loom.ToolInfo
+	// PrefixToolCallRetries counts the final-round requests asked again because
+	// the model called a prefix-only tool under StableToolPrefix.
+	PrefixToolCallRetries uint64
+	// EmptyAnswerRetries counts the final rounds asked again because they
+	// ended without any answer text; see Config.EmptyAnswerPrompt.
+	EmptyAnswerRetries uint64
 }
 
 // RefusedBatchesError reports that consecutive batches were refused without executing anything, so
@@ -337,14 +349,18 @@ type runner struct {
 
 	refusedInARow uint64
 	// lastRequestTools are the tool definitions of the latest model request.
-	lastRequestTools   []loom.ToolInfo
-	toolPhaseEnded     bool
-	endedByTool        string
-	finalizationReason string
-	msgs               []loom.Message
-	uses               map[string]uint64
-	totalUses          uint64
-	toolRounds         uint64
+	lastRequestTools []loom.ToolInfo
+	// prefixToolCallRetries and emptyAnswerRetries count the final-round
+	// requests asked again, reported on Result.
+	prefixToolCallRetries uint64
+	emptyAnswerRetries    uint64
+	toolPhaseEnded        bool
+	endedByTool           string
+	finalizationReason    string
+	msgs                  []loom.Message
+	uses                  map[string]uint64
+	totalUses             uint64
+	toolRounds            uint64
 }
 
 func newRunner(w loom.Writer, finalWriter loom.TurnWriter, cfg Config) (*runner, error) {
@@ -368,25 +384,27 @@ func newRunner(w loom.Writer, finalWriter loom.TurnWriter, cfg Config) (*runner,
 		maxRefusals = defaultMaxConsecutiveRefusals
 	}
 	return &runner{
-		w:                  w,
-		finalWriter:        finalWriter,
-		cfg:                cfg,
-		purpose:            purpose,
-		reasoning:          reasoning,
-		allTools:           allTools,
-		freeTools:          freeTools,
-		terminalTools:      terminalTools,
-		maxRefusals:        maxRefusals,
-		hasPhaseEnd:        len(terminalTools) > 0,
-		refusedInARow:      0,
-		lastRequestTools:   nil,
-		toolPhaseEnded:     false,
-		endedByTool:        "",
-		finalizationReason: "",
-		msgs:               append([]loom.Message(nil), cfg.Messages...),
-		uses:               make(map[string]uint64, len(cfg.ToolCallLimits)),
-		totalUses:          0,
-		toolRounds:         0,
+		w:                     w,
+		finalWriter:           finalWriter,
+		cfg:                   cfg,
+		purpose:               purpose,
+		reasoning:             reasoning,
+		allTools:              allTools,
+		freeTools:             freeTools,
+		terminalTools:         terminalTools,
+		maxRefusals:           maxRefusals,
+		hasPhaseEnd:           len(terminalTools) > 0,
+		refusedInARow:         0,
+		lastRequestTools:      nil,
+		prefixToolCallRetries: 0,
+		emptyAnswerRetries:    0,
+		toolPhaseEnded:        false,
+		endedByTool:           "",
+		finalizationReason:    "",
+		msgs:                  append([]loom.Message(nil), cfg.Messages...),
+		uses:                  make(map[string]uint64, len(cfg.ToolCallLimits)),
+		totalUses:             0,
+		toolRounds:            0,
 	}, nil
 }
 
@@ -597,9 +615,54 @@ func (r *runner) sealFinalPlan(plan *StepPlan, finalPrompt string) {
 // callModel sends the planned request through final delivery, the host caller
 // or the default streamed call, and validates the response. Under
 // StableToolPrefix a tool-free plan is retried in place when the model calls a
-// prefix-only tool; plan.Messages then also carries the appended reminders.
+// prefix-only tool, and a streamed final round without any answer text is asked
+// once more; plan.Messages then also carries the appended reminders.
 func (r *runner) callModel(ctx context.Context, step uint64, state State, plan *StepPlan) (*loom.ChatResponse, error) {
 	stepPurpose := fmt.Sprintf("%s.step_%d", r.purpose, step+1)
+	request, prefixOnly := r.planRequest(plan)
+	callCtx, err := r.modelCallContext(ctx, step, stepPurpose, plan.IsFinalStep)
+	if err != nil {
+		return nil, err
+	}
+	retries := r.cfg.MaxPrefixToolCallRetries
+	if retries == 0 {
+		retries = defaultMaxPrefixToolCallRetries
+	}
+	prefixAttempts := uint64(0)
+	askedAgainForEmptyAnswer := false
+	for {
+		r.lastRequestTools = request.Tools
+		response, callErr := r.callOnce(callCtx, state, stepPurpose, plan.IsFinalStep, request)
+		if !askedAgainForEmptyAnswer && r.askAgainForEmptyAnswer(plan, callErr, response, &request) {
+			askedAgainForEmptyAnswer = true
+			continue
+		}
+		calledPrefixTool := prefixOnly && (errors.Is(callErr, loom.ErrToolCallInFinalAnswer) || callErr == nil && response != nil && len(response.ToolCalls) > 0)
+		if !calledPrefixTool {
+			plan.Messages = request.Messages
+			if callErr != nil {
+				return nil, fmt.Errorf("%s: step %d model: %w", r.purpose, step+1, callErr)
+			}
+			return r.validateResponse(step, response)
+		}
+		r.prefixToolCallRetries++
+		if prefixAttempts >= retries {
+			// The prefix keeps being mistaken for an invitation: give up the
+			// cache for this round and send it without tools.
+			prefixOnly = false
+			request.Tools = nil
+			request.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceNone, Name: ""}
+			continue
+		}
+		prefixAttempts++
+		request.Messages = append(append([]loom.Message(nil), request.Messages...), systemMessage(r.prefixToolCallPrompt()))
+	}
+}
+
+// planRequest builds the model request for plan. Under StableToolPrefix it
+// carries every tool, and reports whether those tools are only a prompt prefix
+// because the plan offers none.
+func (r *runner) planRequest(plan *StepPlan) (loom.ChatRequest, bool) {
 	request := loom.ChatRequest{
 		Messages:         plan.Messages,
 		Tools:            plan.Tools,
@@ -612,43 +675,35 @@ func (r *runner) callModel(ctx context.Context, step uint64, state State, plan *
 		ResponseFormat:   "",
 		StructuredOutput: nil,
 	}
-	prefixOnly := false
-	if r.cfg.StableToolPrefix && len(r.allTools) > 0 {
-		prefixOnly = len(plan.Tools) == 0
-		request.Tools = r.allTools
-		if request.ToolChoice == nil || request.ToolChoice.Mode == loom.ToolChoiceNone {
-			request.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceAuto, Name: ""}
-		}
+	if !r.cfg.StableToolPrefix || len(r.allTools) == 0 {
+		return request, false
 	}
-	callCtx, err := r.modelCallContext(ctx, step, stepPurpose, plan.IsFinalStep)
-	if err != nil {
-		return nil, err
+	request.Tools = r.allTools
+	if request.ToolChoice == nil || request.ToolChoice.Mode == loom.ToolChoiceNone {
+		request.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceAuto, Name: ""}
 	}
-	retries := r.cfg.MaxPrefixToolCallRetries
-	if retries == 0 {
-		retries = defaultMaxPrefixToolCallRetries
+	return request, len(plan.Tools) == 0
+}
+
+// askAgainForEmptyAnswer prepares one more request when a streamed final
+// round ended without any answer text, typically with the whole reply in the
+// reasoning, which the user already received as reasoning. No answer item was
+// opened, so the round is asked again, unchanged except for an appended
+// reminder.
+func (r *runner) askAgainForEmptyAnswer(plan *StepPlan, callErr error, response *loom.ChatResponse, request *loom.ChatRequest) bool {
+	if !plan.IsFinalStep || r.finalWriter == nil || !noAnswerStarted(callErr, response) {
+		return false
 	}
-	for attempt := uint64(0); ; attempt++ {
-		r.lastRequestTools = request.Tools
-		response, callErr := r.callOnce(callCtx, state, stepPurpose, plan.IsFinalStep, request)
-		calledPrefixTool := prefixOnly && (errors.Is(callErr, loom.ErrToolCallInFinalAnswer) || callErr == nil && response != nil && len(response.ToolCalls) > 0)
-		if !calledPrefixTool {
-			plan.Messages = request.Messages
-			if callErr != nil {
-				return nil, fmt.Errorf("%s: step %d model: %w", r.purpose, step+1, callErr)
-			}
-			return r.validateResponse(step, response)
-		}
-		if attempt >= retries {
-			// The prefix keeps being mistaken for an invitation: give up the
-			// cache for this round and send it without tools.
-			prefixOnly = false
-			request.Tools = nil
-			request.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceNone, Name: ""}
-			continue
-		}
-		request.Messages = append(append([]loom.Message(nil), request.Messages...), systemMessage(r.prefixToolCallPrompt()))
+	r.emptyAnswerRetries++
+	request.Messages = append(append([]loom.Message(nil), request.Messages...), systemMessage(r.emptyAnswerPrompt()))
+	return true
+}
+
+func (r *runner) emptyAnswerPrompt() string {
+	if prompt := strings.TrimSpace(r.cfg.EmptyAnswerPrompt); prompt != "" {
+		return prompt
 	}
+	return defaultEmptyAnswerPrompt
 }
 
 func (r *runner) callOnce(ctx context.Context, state State, stepPurpose string, isFinalStep bool, request loom.ChatRequest) (*loom.ChatResponse, error) {
@@ -712,6 +767,9 @@ func (r *runner) finalResult(step uint64, plan StepPlan, response *loom.ChatResp
 		ToolPhaseEnded:       true,
 		EndedByTool:          r.endedByTool,
 		FinalTools:           r.lastRequestTools,
+
+		PrefixToolCallRetries: r.prefixToolCallRetries,
+		EmptyAnswerRetries:    r.emptyAnswerRetries,
 	}, nil
 }
 
@@ -729,15 +787,18 @@ func (r *runner) handleFinish(ctx context.Context, step uint64, state State, pla
 		if response.FinishReason != loom.FinishReasonStop {
 			return nil, true, fmt.Errorf("%s: natural finish requires a normal stop, got %q", r.purpose, response.FinishReason)
 		}
+		r.finalizationReason = "natural_finish"
 		if strings.TrimSpace(response.Content) == "" {
-			return nil, true, loom.ErrEmptyFinalAnswer
+			// Nothing to keep as a draft, typically a reply written entirely
+			// into the reasoning: the final round asks for the answer.
+			r.msgs = plan.Messages
+			return nil, false, nil
 		}
 		r.msgs = appendResponse(plan.Messages, response)
 		r.msgs = append(r.msgs, systemMessage("The preceding answer is an undelivered draft. The next response is the final answer for the user."))
-		r.finalizationReason = "natural_finish"
 		return nil, false, nil
 	}
-	return &Result{FinalContent: response.Content, Messages: appendResponse(plan.Messages, response), Steps: step + 1, FinalAnswerCommitted: false, FinalizationReason: "", SoftLanded: false, ToolPhaseEnded: false, EndedByTool: "", FinalTools: r.lastRequestTools}, true, nil
+	return &Result{FinalContent: response.Content, Messages: appendResponse(plan.Messages, response), Steps: step + 1, FinalAnswerCommitted: false, FinalizationReason: "", SoftLanded: false, ToolPhaseEnded: false, EndedByTool: "", FinalTools: r.lastRequestTools, PrefixToolCallRetries: r.prefixToolCallRetries, EmptyAnswerRetries: r.emptyAnswerRetries}, true, nil
 }
 
 // applyFinishPolicies reports whether a finish policy rejected the finish, in
@@ -858,7 +919,7 @@ func (r *runner) applyAfterToolsPolicies(ctx context.Context, step uint64, state
 			continue
 		}
 		if r.finalWriter == nil {
-			return &Result{FinalContent: decision.FinalContent, Messages: r.msgs, Steps: step + 1, FinalAnswerCommitted: false, FinalizationReason: "", SoftLanded: false, ToolPhaseEnded: false, EndedByTool: "", FinalTools: nil}, true, nil
+			return &Result{FinalContent: decision.FinalContent, Messages: r.msgs, Steps: step + 1, FinalAnswerCommitted: false, FinalizationReason: "", SoftLanded: false, ToolPhaseEnded: false, EndedByTool: "", FinalTools: nil, PrefixToolCallRetries: r.prefixToolCallRetries, EmptyAnswerRetries: r.emptyAnswerRetries}, true, nil
 		}
 		if decision.FinalContent != "" {
 			r.msgs = append(r.msgs, loom.Message{Role: loom.RoleAssistant, Parts: []loom.ContentPart{loom.TextPart(decision.FinalContent)}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""})
