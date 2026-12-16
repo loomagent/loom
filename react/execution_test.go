@@ -52,7 +52,7 @@ func TestToolBatchReservationPrecedesExecutionAndPreservesModelOrder(t *testing.
 	cfg := react.Config{Model: model, Tools: loom.NewToolRegistry(tool("business", loom.WithBillable()), tool("helper"), tool("hidden"), tool("finish", loom.WithEndsToolPhase())),
 		Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, MaxToolCalls: 1, MaxToolRounds: 1,
 		StepPolicies: []react.StepPolicy{hideToolStepPolicy("hidden")},
-		ReserveTools: recordReservationBatches(t, deadline, &batches), Messages: nil, SensitiveFallback: nil, MaxSteps: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ExecuteTools: nil, MaxTokens: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, KeepFinalReasoning: false}
+		ReserveTools: recordReservationBatches(t, deadline, &batches), Messages: nil, SensitiveFallback: nil, MaxSteps: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ExecuteTools: nil, MaxTokens: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0}
 	turn, err := runReservationTest(ctx, t, cfg)
 	if err != nil || turn.Status != loom.TurnStatusCompleted {
 		t.Fatalf("turn=%+v err=%v", turn, err)
@@ -150,7 +150,7 @@ func TestToolBatchReservationFailurePreventsAllAcceptedExecution(t *testing.T) {
 				ExecuteTools: func(context.Context, loom.Writer, react.State, *loom.ToolRegistry, []loom.ToolCall) ([]loom.ToolExecResult, error) {
 					scheduled = true
 					return nil, nil
-				}, Messages: nil, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, KeepFinalReasoning: false}
+				}, Messages: nil, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0}
 			turn, err := runReservationTest(t.Context(), t, cfg)
 			if !errors.Is(err, failure) || turn.Status != loom.TurnStatusFailed || executed != 0 || scheduled || reserved != 1 {
 				t.Fatalf("status=%s err=%v executed=%d scheduled=%v reserved=%d", turn.Status, err, executed, scheduled, reserved)
@@ -170,7 +170,7 @@ func TestRefusedToolBatchesAreNotReserved(t *testing.T) {
 			business := loom.NewArgsTool(loom.MustArgsContract("business"), "business", time.Minute, func(context.Context, loom.Args) (string, error) { used++; return "ok", nil }, loom.WithBillable())
 			terminal := loom.NewArgsTool(loom.MustArgsContract("finish"), "finish", time.Minute, func(context.Context, loom.Args) (string, error) { t.Fatal("refused terminal ran"); return "", nil }, loom.WithEndsToolPhase())
 			cfg := react.Config{Model: &scriptedModel{responses: refusedBatchResponses(name), name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}, Tools: loom.NewToolRegistry(business, terminal), MaxToolCalls: 1,
-				Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, ReserveTools: func(context.Context, react.ToolReservationBatch) error { reserved++; return nil }, Messages: nil, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, KeepFinalReasoning: false}
+				Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, ReserveTools: func(context.Context, react.ToolReservationBatch) error { reserved++; return nil }, Messages: nil, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0}
 			if name == "hidden" {
 				cfg.StepPolicies = []react.StepPolicy{onlyFinishStepPolicy()}
 			}
@@ -243,7 +243,7 @@ func TestFailedExecutionKeepsItsRecordedReservation(t *testing.T) {
 				t.Fatalf("failure refunded its reservation: state=%+v results=%+v", state, results)
 			}
 			return react.AfterToolsDecision{}, nil
-		})}, Messages: nil, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, KeepFinalReasoning: false}
+		})}, Messages: nil, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0}
 	turn, err := runReservationTest(t.Context(), t, cfg)
 	if err != nil || turn.Status != loom.TurnStatusCompleted || used != 1 || reserved != 1 {
 		t.Fatalf("status=%s err=%v used=%d reserved=%d", turn.Status, err, used, reserved)
@@ -270,7 +270,7 @@ func TestToolBatchSkippedWhenCancelLandsDuringReservation(t *testing.T) {
 		ExecuteTools: func(context.Context, loom.Writer, react.State, *loom.ToolRegistry, []loom.ToolCall) ([]loom.ToolExecResult, error) {
 			scheduled = true
 			return nil, nil
-		}, Messages: nil, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, KeepFinalReasoning: false}
+		}, Messages: nil, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0}
 	turn, err := runReservationTest(ctx, t, cfg)
 	// loom maps a plain user cancel to a cancelled turn without an API error.
 	if err != nil || turn.Status != loom.TurnStatusCancelled || executed != 0 || scheduled {
