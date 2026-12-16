@@ -1,6 +1,4 @@
 // Package react provides a provider-neutral ReAct loop for Loom agents.
-//
-//nolint:godoclint // other files carry file comments that go doc also shows; kept so the docs stay unchanged
 package react
 
 import (
@@ -23,9 +21,10 @@ type Config struct {
 	// model reports a sensitive-content rejection.
 	SensitiveFallback *SensitiveFallbackConfig
 
-	// Reasoning is sent on research, tool, and buffered calls. RunToFinalAnswer
-	// automatically uses the lowest reasoning allowed by the model for the final
-	// tool-free delivery call. Its zero value defaults to enabled.
+	// Reasoning is sent on every model call of the run, the streamed final
+	// delivery included: providers may render history differently per reasoning
+	// mode, so switching it for the final round would break the prompt cache.
+	// Its zero value defaults to enabled.
 	Reasoning loom.Reasoning
 	// MaxSteps is the number of tool-capable model rounds. When reached, Run
 	// performs one final tool-free soft-landing call. Zero means unlimited.
@@ -85,12 +84,6 @@ type Config struct {
 	// called a tool under StableToolPrefix. Zero uses
 	// defaultMaxPrefixToolCallRetries.
 	MaxPrefixToolCallRetries uint64
-	// KeepFinalReasoning makes the streamed final round use Reasoning unchanged
-	// instead of the lowest legal setting. Providers may render history
-	// differently per reasoning mode, so a final round that switches it breaks
-	// the prompt cache even when messages and tools are identical; keeping it
-	// trades final-round reasoning time for that cache.
-	KeepFinalReasoning bool
 
 	// CallModel replaces research/buffered calls only. Final streamed delivery
 	// always uses StreamLLMToFinalAnswer, without host retries or fallback; the
@@ -293,11 +286,9 @@ func Run(ctx context.Context, w loom.Writer, cfg Config) (*Result, error) {
 // is retained only as a draft in model context; no tool call is fabricated.
 // Choosing this entry point explicitly permits finalization without a terminal
 // tool, so use Run when a terminal tool carries a mandatory business contract.
-// Reasoning must be explicitly configured. The final tool-free delivery call
-// automatically uses the lowest reasoning allowed by the model capabilities:
-// disabled when reasoning can be turned off, otherwise the lowest declared
-// effort. Final stream errors propagate without automatically retrying or
-// switching models after partial delivery.
+// Reasoning must be explicitly configured and is used unchanged by the final
+// tool-free delivery call. Final stream errors propagate without automatically
+// retrying or switching models after partial delivery.
 func RunToFinalAnswer(ctx context.Context, w loom.TurnWriter, cfg Config) (*Result, error) {
 	if w == nil {
 		return nil, errors.New("react: TurnWriter is required")
@@ -330,16 +321,15 @@ func run(ctx context.Context, w loom.Writer, finalWriter loom.TurnWriter, cfg Co
 // runner holds the configuration derived once per run and the state carried
 // from one ReAct step to the next.
 type runner struct {
-	w              loom.Writer
-	finalWriter    loom.TurnWriter
-	cfg            Config
-	purpose        string
-	reasoning      loom.Reasoning
-	finalReasoning loom.Reasoning
-	allTools       []loom.ToolInfo
-	freeTools      map[string]bool
-	terminalTools  map[string]bool
-	maxRefusals    uint64
+	w             loom.Writer
+	finalWriter   loom.TurnWriter
+	cfg           Config
+	purpose       string
+	reasoning     loom.Reasoning
+	allTools      []loom.ToolInfo
+	freeTools     map[string]bool
+	terminalTools map[string]bool
+	maxRefusals   uint64
 	// A registry that still offers a phase-ending tool must not be force-finalized
 	// by research exhaustion: the model is instructed to end the phase through that
 	// tool on its own, and a tool-free soft landing would bypass it.
@@ -365,7 +355,7 @@ func newRunner(w loom.Writer, finalWriter loom.TurnWriter, cfg Config) (*runner,
 	if purpose == "" {
 		purpose = "react"
 	}
-	reasoning, finalReasoning, err := resolveRunReasoning(cfg, finalWriter != nil)
+	reasoning, err := resolveRunReasoning(cfg, finalWriter != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -383,7 +373,6 @@ func newRunner(w loom.Writer, finalWriter loom.TurnWriter, cfg Config) (*runner,
 		cfg:                cfg,
 		purpose:            purpose,
 		reasoning:          reasoning,
-		finalReasoning:     finalReasoning,
 		allTools:           allTools,
 		freeTools:          freeTools,
 		terminalTools:      terminalTools,
@@ -417,42 +406,20 @@ func validateRunConfig(w loom.Writer, cfg Config) error {
 	return nil
 }
 
-// resolveRunReasoning returns the reasoning for tool-capable rounds and the
-// reasoning for streamed final delivery.
-func resolveRunReasoning(cfg Config, streamsFinal bool) (loom.Reasoning, loom.Reasoning, error) {
+// resolveRunReasoning validates the configured reasoning against the model
+// before a streamed run starts and fills the enabled default.
+func resolveRunReasoning(cfg Config, streamsFinal bool) (loom.Reasoning, error) {
 	reasoning := cfg.Reasoning
-	finalReasoning := reasoning
 	if streamsFinal {
 		provider, modelName := loom.SplitModelName(cfg.Model.Name())
 		if _, err := loom.ResolveModelReasoning(provider, modelName, cfg.Model.Capabilities(), reasoning); err != nil {
-			return loom.Reasoning{}, loom.Reasoning{}, err
-		}
-		chosen, err := finalRoundReasoning(cfg, reasoning)
-		if err != nil {
-			return loom.Reasoning{}, loom.Reasoning{}, err
-		}
-		finalReasoning = chosen
-		if _, resolveModelReasoningErr := loom.ResolveModelReasoning(provider, modelName, cfg.Model.Capabilities(), finalReasoning); resolveModelReasoningErr != nil {
-			return loom.Reasoning{}, loom.Reasoning{}, fmt.Errorf("react: final reasoning: %w", resolveModelReasoningErr)
+			return loom.Reasoning{}, err
 		}
 	}
 	if reasoning.Mode == "" {
 		reasoning.Mode = loom.ReasoningModeEnabled
 	}
-	return reasoning, finalReasoning, nil
-}
-
-// finalRoundReasoning keeps the configured reasoning under KeepFinalReasoning
-// and otherwise lowers it to the cheapest legal setting.
-func finalRoundReasoning(cfg Config, reasoning loom.Reasoning) (loom.Reasoning, error) {
-	if cfg.KeepFinalReasoning {
-		return reasoning, nil
-	}
-	minimized, err := minimizeFinalReasoning(cfg.Model.Capabilities(), reasoning)
-	if err != nil {
-		return loom.Reasoning{}, fmt.Errorf("react: final reasoning: %w", err)
-	}
-	return minimized, nil
+	return reasoning, nil
 }
 
 // runTools snapshots the registry metadata for one run and classifies free and
@@ -633,15 +600,11 @@ func (r *runner) sealFinalPlan(plan *StepPlan, finalPrompt string) {
 // prefix-only tool; plan.Messages then also carries the appended reminders.
 func (r *runner) callModel(ctx context.Context, step uint64, state State, plan *StepPlan) (*loom.ChatResponse, error) {
 	stepPurpose := fmt.Sprintf("%s.step_%d", r.purpose, step+1)
-	requestReasoning := r.reasoning
-	if plan.IsFinalStep && r.finalWriter != nil {
-		requestReasoning = r.finalReasoning
-	}
 	request := loom.ChatRequest{
 		Messages:         plan.Messages,
 		Tools:            plan.Tools,
 		ToolChoice:       plan.ToolChoice,
-		Reasoning:        requestReasoning,
+		Reasoning:        r.reasoning,
 		MaxTokens:        r.cfg.MaxTokens,
 		Temperature:      nil,
 		TopP:             nil,

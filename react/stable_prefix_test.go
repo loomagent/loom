@@ -28,7 +28,7 @@ func stableModel(responses ...*loom.ChatResponse) *scriptedModel {
 }
 
 func stableConfig(model loom.ChatModel, tools *loom.ToolRegistry) react.Config {
-	return react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: tools, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, StableToolPrefix: true, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, MaxToolCalls: 1, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, KeepFinalReasoning: false}
+	return react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: tools, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, StableToolPrefix: true, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, MaxToolCalls: 1, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil}
 }
 
 func runStableToFinalAnswer(t *testing.T, cfg react.Config) (*loom.Turn, *react.Result, error) {
@@ -187,16 +187,15 @@ func TestUserRepeatedCallsToWithdrawnToolEndTheToolPhase(t *testing.T) {
 	}
 }
 
-// KeepFinalReasoning sends the final round with the configured reasoning, so a
-// provider that renders history per reasoning mode keeps one prompt.
-func TestUserKeepFinalReasoningSendsTheSameReasoning(t *testing.T) {
+// The final round sends the configured reasoning, so a provider that renders
+// history per reasoning mode keeps one prompt.
+func TestUserFinalRoundSendsTheConfiguredReasoning(t *testing.T) {
 	t.Parallel()
 	terminalCalls := 0
 	model := stableModel(callResponse("c1", "finalize_answer"), answerResponse())
 	model.capabilities = loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{loom.ReasoningEffortLow, loom.ReasoningEffortHigh}, StructuredOutput: "", ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
 	cfg := stableConfig(model, loom.NewToolRegistry(terminalTool(&terminalCalls)))
 	cfg.Reasoning = loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: loom.ReasoningEffortHigh}
-	cfg.KeepFinalReasoning = true
 	if _, result, err := runStableToFinalAnswer(t, cfg); err != nil || result.FinalContent != "the answer" {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}

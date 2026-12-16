@@ -779,10 +779,9 @@ discarded and the answer commits. A model that keeps calling withdrawn tools
 until `MaxConsecutiveRefusals` ends the tool phase with reason `tool_budget`
 instead of failing the run. `Result.FinalTools` names the tools of the
 request that produced the answer, so a follow-up call on `Messages` can reuse the
-same prefix. `Config.KeepFinalReasoning` keeps the configured reasoning in the
-final round instead of lowering it: providers that render history per reasoning
-mode otherwise break the cache at the final round even when messages and tools
-are identical.
+same prefix. The final round sends the same `Config.Reasoning` as the tool
+rounds: providers that render history per reasoning mode would otherwise break
+the cache at the final round even when messages and tools are identical.
 If reasoning resumes after content, it is streamed as another reasoning item.
 
 Use `RunOptions.StrictSink: true` when persistence is mandatory. Truncation,

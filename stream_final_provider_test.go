@@ -38,7 +38,7 @@ func TestUserFinalDeltasPassThroughRealProviderAdapter(t *testing.T) {
 		go func() {
 			defer close(done)
 			turn, runErr = loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
-				_, finalErr := react.RunToFinalAnswer(ctx, w, react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(terminal), Reasoning: loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: loom.ReasoningEffortHigh}, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, KeepFinalReasoning: false})
+				_, finalErr := react.RunToFinalAnswer(ctx, w, react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(terminal), Reasoning: loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: loom.ReasoningEffortHigh}, SensitiveFallback: nil, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0})
 				return finalErr
 			}, loom.RunOptions{ConversationID: "wire-stream", Sinks: []loom.Sink{sink}, StrictSink: true, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, CaptureContent: false, AgentName: "", SpanAttributes: nil})
 		}()
@@ -116,17 +116,11 @@ func checkFinalStreamWireRequest(t *testing.T, r *http.Request) (bool, bool) {
 		t.Errorf("explicit reasoning changed: %s", body)
 		return false, false
 	}
-	hasTools := len(req.Tools) > 0
-	if hasTools {
-		if req.Thinking.Type != "enabled" || req.Effort != "high" {
-			t.Errorf("research reasoning changed: %s", body)
-			return false, false
-		}
-	} else if req.Thinking.Type != "disabled" || req.Effort != "" {
-		t.Errorf("final reasoning was not disabled: %s", body)
+	if req.Thinking.Type != "enabled" || req.Effort != "high" {
+		t.Errorf("configured reasoning changed: %s", body)
 		return false, false
 	}
-	return hasTools, true
+	return len(req.Tools) > 0, true
 }
 
 // writeFinalStreamFrame validates frame as JSON and writes it as one flushed SSE event.
