@@ -4,13 +4,13 @@ go 1.27
 
 require (
 	github.com/cenkalti/backoff/v7 v7.0.3
-	github.com/openai/openai-go/v4 v4.4.0
-	github.com/volcengine/volcengine-go-sdk v1.2.74
+	github.com/openai/openai-go/v4 v4.12.0
+	github.com/volcengine/volcengine-go-sdk v1.2.75
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
-	go.starlark.net v0.0.0-20261204002516-d911e04ae551
+	go.starlark.net v0.0.0-20261216210017-a2370b75088e
 	golang.org/x/net v0.65.0
 )
 
