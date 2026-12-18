@@ -448,7 +448,8 @@ a `const` holds.
 - `github.com/loomagent/loom/providers/unifuncs`: Unifuncs document-reader provider
 - `github.com/loomagent/loom/tools/web/sourcedate`: provider-neutral publication-date extraction
 - `github.com/loomagent/loom/tools/web`: provider-neutral search and reader contracts
-- `github.com/loomagent/loom/tools/calculator`: sandboxed Starlark calculator
+- `github.com/loomagent/loom/calc`: zero-dependency exact rational arithmetic, unit conversion, and calendar date math core
+- `github.com/loomagent/loom/tools/calc`: Loom tool suite (`calc_eval`, `calc_convert`, `calc_date`) backed by `calc`
 - `github.com/loomagent/loom/tools/gettime`: fixed Beijing-time tool
 
 The architecture and the decisions behind it are documented in
@@ -915,12 +916,13 @@ client is configured with fewer retries.
 
 ## Built-in utility tools
 
-`tools/calculator` evaluates expressions in a restricted Starlark environment
-and uses ordinary JSON request/response structs; evaluation stops as soon as its
-ctx ends. `tools/gettime` intentionally returns a fixed Asia/Shanghai local time
-alongside UTC; models cannot override the timezone through tool arguments. Both
-default to a 10s per-call limit (`DefaultTimeout`), overridable with
-`calculator.New(calculator.WithTimeout(d))` and `gettime.New(gettime.WithTimeout(d))`.
+`tools/calc` provides three zero-dependency tools backed by `github.com/loomagent/loom/calc`:
+`calc_eval` (exact rational arithmetic), `calc_convert` (exact unit conversion),
+and `calc_date` (calendar and timezone-aware date math); evaluation stops as soon
+as its ctx ends. `tools/gettime` intentionally returns a fixed Asia/Shanghai local
+time alongside UTC; models cannot override the timezone through tool arguments.
+Both default to a 10s per-call limit (`DefaultTimeout`), overridable with
+`calc.NewAll(calc.WithTimeout(d))` and `gettime.New(gettime.WithTimeout(d))`.
 
 ## Project status
 

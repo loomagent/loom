@@ -382,7 +382,8 @@ pattern 会在构建契约时被拒。`integer` 按**值**判定而不是按写�
 - `github.com/loomagent/loom/providers/unifuncs`:Unifuncs 文档读取 provider
 - `github.com/loomagent/loom/tools/web/sourcedate`:与 provider 无关的发布日期提取
 - `github.com/loomagent/loom/tools/web`:与 provider 无关的搜索与读取契约
-- `github.com/loomagent/loom/tools/calculator`:沙箱化的 Starlark 计算器
+- `github.com/loomagent/loom/calc`:零依赖精确有理数计算、单位换算与日历日期核心包
+- `github.com/loomagent/loom/tools/calc`:基于 `calc` 的 Loom 三件套工具(`calc_eval`、`calc_convert`、`calc_date`)
 - `github.com/loomagent/loom/tools/gettime`:固定北京时间的工具
 
 架构与其背后的设计决策记录在 [DESIGN.md](DESIGN.md) 中,另有
@@ -747,10 +748,10 @@ Unifuncs provider 包含请求限流、对瞬时故障的有界重试、`Retry-A
 
 ## 内置实用工具
 
-`tools/calculator` 在受限的 Starlark 环境里求值,并使用普通的 JSON 请求/响应
-结构体;ctx 一结束求值就停止。`tools/gettime` 刻意在 UTC 之外返回固定的
+`tools/calc` 基于零依赖的 `github.com/loomagent/loom/calc` 提供三个工具:
+`calc_eval`(精确有理数算术)、`calc_convert`(精确单位换算)与 `calc_date`(真实日历与时区日期计算),ctx 一结束求值就停止。`tools/gettime` 刻意在 UTC 之外返回固定的
 Asia/Shanghai 本地时间;模型无法通过工具参数覆盖时区。两者默认单次上限都是 10s
-(`DefaultTimeout`),可用 `calculator.New(calculator.WithTimeout(d))`、
+(`DefaultTimeout`),可用 `calc.NewAll(calc.WithTimeout(d))`、
 `gettime.New(gettime.WithTimeout(d))` 覆盖。
 
 ## 项目状态
