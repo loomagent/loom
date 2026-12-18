@@ -750,7 +750,8 @@ github.com/loomagent/loom/
   messages.go                    HistoryToMessages / AppendAssistantTurn
   stream_llm.go                  StreamLLMToStep
   handlerregistry/              显式 handler 注册
-  tools/calculator gettime web/…
+  calc/                          零依赖精确有理数、单位换算与日历日期核心
+  tools/calc gettime web/…
 
   # 校验与对照
   internal/schema/               schema 模型本体

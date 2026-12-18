@@ -878,7 +878,8 @@ github.com/loomagent/loom/
   messages.go                    HistoryToMessages / AppendAssistantTurn
   stream_llm.go                  StreamLLMToStep
   handlerregistry/              explicit handler registration
-  tools/calculator gettime web/...
+  calc/                          zero-dependency exact rational, unit, and calendar core
+  tools/calc gettime web/...
 
   # Validation and conformance
   internal/schema/               the schema model itself
