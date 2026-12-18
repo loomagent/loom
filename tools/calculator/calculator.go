@@ -1,4 +1,7 @@
-// Package calculator provides a sandboxed mathematical expression tool.
+// Package calculator provides a sandboxed exact rational arithmetic tool.
+//
+// Deprecated: prefer [github.com/loomagent/loom/tools/calc] for the full
+// exact arithmetic, unit conversion, and calendar date math tool suite.
 package calculator
 
 import (
@@ -11,11 +14,9 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	"go.starlark.net/lib/math"
-	"go.starlark.net/starlark"
-	"go.starlark.net/syntax"
 
 	"github.com/loomagent/loom"
+	"github.com/loomagent/loom/calc"
 )
 
 // ToolName is the name exposed to models.
@@ -28,7 +29,7 @@ type response struct {
 
 // DefaultTimeout is the calculator's per-call limit unless [WithTimeout] sets
 // another. Evaluation is local and normally takes microseconds; the limit only
-// stops a pathological expression, such as a comprehension over a huge range.
+// bounds pathological expressions.
 const DefaultTimeout = 10 * time.Second
 
 // Option configures [New].
@@ -46,7 +47,7 @@ func WithTimeout(timeout time.Duration) Option {
 	return func(c *config) { c.timeout = timeout }
 }
 
-// New constructs a calculator Loom tool.
+// New constructs a calculator Loom tool backed by [calc.Evaluate].
 func New(opts ...Option) *loom.Tool {
 	cfg := config{timeout: DefaultTimeout}
 	for _, opt := range opts {
@@ -54,13 +55,14 @@ func New(opts ...Option) *loom.Tool {
 			opt(&cfg)
 		}
 	}
-	description := "Evaluate a mathematical expression in a restricted Starlark environment. Supports arithmetic, parentheses, and functions from the Starlark math module."
+	description := "Evaluate a mathematical expression using exact rational arithmetic. Supports + - * / % ^ (or **), parentheses, decimals, 1e9, 0x/0b/0o literals, 1_000, and abs, floor, ceil, round, trunc, min, max, gcd, lcm, fact."
 	expression := loom.String("expression").
 		Required().
 		MinLen(1).
+		MaxLen(calc.MaxInputBytes).
 		NotBlank().
 		Example("(2 + 3) * 4").
-		Desc("Mathematical expression using Starlark syntax, for example '(2 + 3) * 4', 'math.sqrt(144)', or 'math.pow(2, 8)'.")
+		Desc("Mathematical expression, e.g. '(2 + 3) * 4', '0.1 + 0.2', or '2^8'.")
 	contract := loom.MustArgsContract(ToolName, expression)
 	return loom.NewArgsTool(contract, description, cfg.timeout, func(ctx context.Context, args loom.Args) (string, error) {
 		return invoke(ctx, expression.Get(args))
@@ -92,35 +94,12 @@ func invoke(ctx context.Context, rawExpression string) (string, error) {
 	return string(out), nil
 }
 
-// Evaluate evaluates expression in a restricted Starlark environment. Only the
-// math module is available; statements, loops, mutation, loading, and recursion
-// are disabled. Evaluation stops as soon as ctx is done, returning an error that
-// wraps the context's cause.
+// Evaluate evaluates expression using exact rational arithmetic and returns the
+// formatted decimal result. Evaluation stops promptly when ctx ends.
 func Evaluate(ctx context.Context, expression string) (string, error) {
-	thread := &starlark.Thread{Name: ToolName, Print: nil, Load: nil, OnMaxSteps: nil, Steps: 0}
-	// Starlark checks the cancellation flag between steps, so even a long
-	// comprehension stops promptly once ctx ends.
-	stop := context.AfterFunc(ctx, func() { thread.Cancel(context.Cause(ctx).Error()) })
-	defer stop()
-	value, err := starlark.EvalOptions(
-		&syntax.FileOptions{
-			Set:               false,
-			While:             false,
-			TopLevelControl:   false,
-			GlobalReassign:    false,
-			LoadBindsGlobally: false,
-			Recursion:         false,
-		},
-		thread,
-		"expression",
-		expression,
-		starlark.StringDict{"math": math.Module},
-	)
+	res, err := calc.Evaluate(ctx, expression, calc.DefaultPlaces)
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("calculator: evaluate: %w", context.Cause(ctx))
-		}
 		return "", fmt.Errorf("calculator: evaluate: %w", err)
 	}
-	return value.String(), nil
+	return res.Decimal, nil
 }
