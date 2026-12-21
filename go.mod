@@ -3,7 +3,7 @@ module github.com/loomagent/loom
 go 1.27
 
 require (
-	github.com/cenkalti/backoff/v7 v7.0.3
+	github.com/cenkalti/backoff/v7 v7.1.0
 	github.com/openai/openai-go/v4 v4.15.0
 	github.com/solarhell/go-ftfy v0.1.0
 	github.com/volcengine/volcengine-go-sdk v1.2.76
