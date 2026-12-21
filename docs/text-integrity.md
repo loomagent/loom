@@ -33,16 +33,12 @@ The detector reports:
 
 - Invalid UTF-8 bytes.
 - The Unicode replacement character U+FFFD.
-- UTF-8 decoded as CP1252/Latin-1 (`cp1252_mojibake`). Each rune is mapped back
-  to the byte such a decoder consumed (U+FFFD stands for one of the five bytes
-  CP1252 leaves undefined), and the bytes must re-form well-formed UTF-8.
-  Evidence is a sequence that restores a three- or four-byte character (CJK,
-  emoji, punctuation such as `’` or `→`) or a Latin-1 letter (`Ã©`). Other
-  two-byte sequences are not evidence, because an accented letter followed by
-  CP1252 punctuation is normal text (`“FETÖ”`, `Sévaré–Konna`). Two pieces of
-  evidence report a finding; one does when every non-ASCII rune of the string
-  belongs to a well-formed sequence, which covers a single damaged character
-  or emoji (`äºº`, `ðŸ‘€`).
+- UTF-8 / single-byte encoding confusion (`cp1252_mojibake`), detected via
+  [`github.com/solarhell/go-ftfy`](https://github.com/solarhell/go-ftfy)
+  (`FixEncoding` for reversible mojibake across CP1252, Latin-1, and other
+  single-byte encodings, plus `IsBad` on surrounding text when lossy U+FFFD
+  replacement has already occurred). Detection is strictly read-only: Loom never
+  modifies model or tool output.
 
 Valid JSON is decoded for inspection of keys and string values, including escaped
 characters such as `\ufffd`. Malformed JSON is inspected as text; it does not

@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"github.com/solarhell/go-ftfy"
 )
 
 // TextIntegrityObservation is an immutable diagnostic snapshot.
@@ -304,132 +306,29 @@ func inspectIntegrityText(text, field string, partial bool, report func(string, 
 		}
 		offset += size
 	}
-	if offset, found := findCP1252Mojibake(text); found {
+	if offset, found := findMojibake(text); found {
 		report(field, "cp1252_mojibake", offset, integritySample(text, offset))
 	}
 }
 
-// cp1252High spells the CP1252 characters for bytes 0x80-0x9F in byte order; U+FFFD
-// marks the five bytes CP1252 leaves undefined.
-const cp1252High = "€\uFFFD‚ƒ„…†‡ˆ‰Š‹Œ\uFFFDŽ\uFFFD\uFFFD‘’“”•–—˜™š›œ\uFFFDžŸ"
-
-// cp1252Special maps the 27 characters CP1252 defines in 0x80-0x9F back to their bytes.
-func cp1252Special(r rune) (byte, bool) {
-	if r == utf8.RuneError {
-		return 0, false
-	}
-	value := byte(0x80)
-	for _, special := range cp1252High {
-		if special == r {
-			return value, true
+// findMojibake delegates mojibake detection to github.com/solarhell/go-ftfy
+// (FixEncoding for reversible single-byte/UTF-8 confusion, plus IsBad when
+// lossy U+FFFD replacement already occurred). It returns the byte offset of
+// the first suspect rune without modifying the text.
+func findMojibake(text string) (int, bool) {
+	if fixed := ftfy.FixEncoding(text); fixed != text {
+		limit := min(len(text), len(fixed))
+		offset := 0
+		for offset < limit && text[offset] == fixed[offset] {
+			offset++
 		}
-		value++
-	}
-	return 0, false
-}
-
-// mojibakeByte is one rune mapped back to the byte a CP1252/Latin-1 decoder consumed.
-type mojibakeByte struct {
-	offset int
-	value  byte
-	// wild marks U+FFFD: the decoder replaced one of the five bytes CP1252 leaves
-	// undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D), so the original byte is unknown.
-	wild bool
-	ok   bool
-}
-
-func mojibakeBytes(text string) []mojibakeByte {
-	out := make([]mojibakeByte, 0, len(text))
-	for offset, r := range text {
-		b := mojibakeByte{offset: offset, value: 0, wild: false, ok: false}
-		switch {
-		case r <= 0xFF: // ASCII and Latin-1, including C1 controls left by Latin-1 decoding
-			b.value, b.ok = byte(r), true //nolint:gosec // this case only admits r <= 0xFF
-		case r == utf8.RuneError:
-			b.wild, b.ok = true, true
-		default:
-			b.value, b.ok = cp1252Special(r)
+		for offset > 0 && !utf8.RuneStart(text[offset]) {
+			offset--
 		}
-		out = append(out, b)
+		return offset, true
 	}
-	return out
-}
-
-func mojibakeContinuation(b mojibakeByte, lo, hi byte) bool {
-	return b.ok && (b.wild || b.value >= lo && b.value <= hi)
-}
-
-// mojibakeSequence returns the length of the well-formed UTF-8 multi-byte
-// sequence starting at bytes[i], or 0.
-func mojibakeSequence(bytes []mojibakeByte, i int) int {
-	lead := bytes[i]
-	if !lead.ok || lead.wild {
-		return 0
-	}
-	var continuations int
-	lo, hi := byte(0x80), byte(0xBF) // second-byte range; excludes overlongs and surrogates
-	switch b := lead.value; {
-	case b >= 0xC2 && b <= 0xDF:
-		continuations = 1
-	case b == 0xE0:
-		continuations, lo = 2, 0xA0
-	case b == 0xED:
-		continuations, hi = 2, 0x9F
-	case b >= 0xE1 && b <= 0xEF:
-		continuations = 2
-	case b == 0xF0:
-		continuations, lo = 3, 0x90
-	case b >= 0xF1 && b <= 0xF3:
-		continuations = 3
-	case b == 0xF4:
-		continuations, hi = 3, 0x8F
-	default:
-		return 0
-	}
-	if i+continuations >= len(bytes) || !mojibakeContinuation(bytes[i+1], lo, hi) {
-		return 0
-	}
-	for k := 2; k <= continuations; k++ {
-		if !mojibakeContinuation(bytes[i+k], 0x80, 0xBF) {
-			return 0
-		}
-	}
-	return continuations + 1
-}
-
-// findCP1252Mojibake reports text that looks like UTF-8 bytes decoded as
-// CP1252/Latin-1, returning the byte offset of the first evidence.
-//
-// Runes are mapped back to the bytes such a decoder consumed and must re-form
-// well-formed UTF-8. Evidence is a sequence that restores a three/four-byte
-// character (CJK, emoji, punctuation such as ’ or →) or a Latin-1 letter (lead
-// byte C2/C3, as in Ã©). Other two-byte sequences are not evidence: Ö” or é–
-// occur in normal text. Two pieces of evidence suffice; one suffices when every
-// non-ASCII rune of the text belongs to a well-formed sequence (ðŸ‘€, äºº).
-func findCP1252Mojibake(text string) (int, bool) {
-	bytes := mojibakeBytes(text)
-	evidence, first := 0, -1
-	nonASCII, covered := 0, 0
-	for i := 0; i < len(bytes); {
-		if n := mojibakeSequence(bytes, i); n > 0 {
-			if n >= 3 || bytes[i].value == 0xC2 || bytes[i].value == 0xC3 {
-				evidence++
-				if first < 0 {
-					first = bytes[i].offset
-				}
-			}
-			nonASCII += n
-			covered += n
-			i += n
-			continue
-		}
-		if text[bytes[i].offset] >= utf8.RuneSelf {
-			nonASCII++
-		}
-		i++
-	}
-	if evidence >= 2 || evidence == 1 && covered == nonASCII {
-		return first, true
+	if idx := strings.IndexRune(text, utf8.RuneError); idx >= 0 && ftfy.IsBad(strings.ReplaceAll(text, "\ufffd", "")) {
+		return idx, true
 	}
 	return 0, false
 }
