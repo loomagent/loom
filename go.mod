@@ -3,10 +3,10 @@ module github.com/loomagent/loom
 go 1.27
 
 require (
-	github.com/cenkalti/backoff/v7 v7.1.0
-	github.com/openai/openai-go/v4 v4.15.0
+	github.com/cenkalti/backoff/v7 v7.1.1
+	github.com/openai/openai-go/v4 v4.16.1
 	github.com/solarhell/go-ftfy v0.1.0
-	github.com/volcengine/volcengine-go-sdk v1.2.76
+	github.com/volcengine/volcengine-go-sdk v1.2.77
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
@@ -17,17 +17,17 @@ require (
 require (
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
-	github.com/coder/websocket v1.8.15 // indirect
+	github.com/coder/websocket v1.8.16 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
-	github.com/tidwall/gjson v1.20.7 // indirect
+	github.com/tidwall/gjson v1.21.2 // indirect
 	github.com/tidwall/match v1.2.0 // indirect
 	github.com/tidwall/pretty v1.3.1 // indirect
-	github.com/tidwall/sjson v1.2.11 // indirect
+	github.com/tidwall/sjson v1.2.12 // indirect
 	github.com/volcengine/volc-sdk-golang v1.0.261 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
