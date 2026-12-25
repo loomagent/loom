@@ -341,7 +341,7 @@ func startToolSpan(ctx context.Context, call ToolCall, tool *Tool, captureConten
 		attrs = append(attrs, attribute.Int64(attrLoomToolTimeout, tool.timeout.Milliseconds()))
 	}
 	if captureContent && call.Arguments != "" {
-		attrs = append(attrs, attribute.String(attrGenAIToolArgs, call.Arguments))
+		attrs = append(attrs, attribute.String(attrGenAIToolArgs, strings.ToValidUTF8(call.Arguments, "\uFFFD")))
 	}
 	return startSpan(ctx, genAIOpExecuteTool+" "+call.Name, trace.SpanKindInternal, attrs...)
 }
@@ -354,7 +354,7 @@ func startToolSpan(ctx context.Context, call ToolCall, tool *Tool, captureConten
 // have produced text the model sees.
 func finalizeToolSpan(span trace.Span, output string, captureContent bool, invokeErr error) {
 	if captureContent && output != "" {
-		span.SetAttributes(attribute.String(attrGenAIToolResult, output))
+		span.SetAttributes(attribute.String(attrGenAIToolResult, strings.ToValidUTF8(output, "\uFFFD")))
 	}
 	if invokeErr != nil {
 		switch {
@@ -543,7 +543,7 @@ type otelPart struct {
 	Content   string         `json:"content,omitempty"`
 	ID        string         `json:"id,omitempty"`
 	Name      string         `json:"name,omitempty"`
-	Arguments jsontext.Value `json:"arguments,omitempty"`
+	Arguments jsontext.Value `json:"arguments,omitzero"`
 	Response  string         `json:"response,omitempty"`
 	Modality  string         `json:"modality,omitempty"`
 	URI       string         `json:"uri,omitempty"`
@@ -619,20 +619,17 @@ func otelToolCalls(calls []ToolCall) []otelPart {
 	return out
 }
 
-// rawJSONOrString keeps valid JSON arguments as structured JSON and wraps anything
-// else, such as a truncated stream, as a JSON string so nothing is lost.
-//
-// Validation tolerates duplicate names and invalid UTF-8, and the string fallback escapes
-// HTML and JavaScript line terminators, so a value is classified and quoted the same way
-// encoding/json did.
+// rawJSONOrString keeps strict RFC 8259 JSON arguments as structured JSON and wraps
+// anything else (such as a truncated stream, duplicate object keys, or invalid UTF-8)
+// as a UTF-8-normalized JSON string so nothing is lost and span marshaling stays valid.
 func rawJSONOrString(s string) jsontext.Value {
 	if strings.TrimSpace(s) == "" {
 		return nil
 	}
-	if value := jsontext.Value(s); value.IsValid(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)) {
+	if value := jsontext.Value(s); value.IsValid() {
 		return value
 	}
-	b, _ := jsonv2.Marshal(s, jsontext.AllowInvalidUTF8(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
+	b, _ := jsonv2.Marshal(strings.ToValidUTF8(s, "\uFFFD"))
 	return b
 }
 
@@ -640,7 +637,7 @@ type otelToolDefinition struct {
 	Type        string `json:"type"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
-	Parameters  any    `json:"parameters,omitempty"`
+	Parameters  any    `json:"parameters,omitzero"`
 }
 
 func otelToolDefinitions(tools []ToolInfo) []otelToolDefinition {
@@ -655,10 +652,15 @@ func otelToolDefinitions(tools []ToolInfo) []otelToolDefinition {
 	return out
 }
 
-// marshalForSpan serializes a value into a JSON string, falling back to a placeholder on
-// failure so a serialization error cannot spoil the span.
+// marshalForSpan serializes a value into a JSON string, normalizing any invalid UTF-8
+// strings with U+FFFD so corrupted model/tool bytes cannot wipe out the span attribute,
+// and falling back to a placeholder on any other failure.
 func marshalForSpan(v any) string {
-	b, err := jsonv2.Marshal(v)
+	b, err := jsonv2.Marshal(v, jsonv2.WithMarshalers(
+		jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, s string) error {
+			return enc.WriteToken(jsontext.String(strings.ToValidUTF8(s, "\uFFFD")))
+		}),
+	))
 	if err != nil {
 		return "<marshal error: " + err.Error() + ">"
 	}

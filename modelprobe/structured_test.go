@@ -255,3 +255,47 @@ func cancellingHandler(phase string, cancel context.CancelFunc, calls *int) func
 		return reasoningResponse(2), nil
 	}
 }
+
+func TestEvidencePreservesEmptyRequestedSchema(t *testing.T) {
+	t.Parallel()
+
+	withEmpty := modelprobe.Evidence{
+		RequestedResponseFormat: "json_schema",
+		RequestedSchema:         new(loom.Schema),
+		ResponseModel:           "",
+		Acceptance:              "",
+		RequestedReasoning:      modelprobe.ReasoningRequest{Mode: "", Effort: ""},
+		SentParameters:          nil,
+		SentParametersKnown:     false,
+		ReasoningTokensKnown:    false,
+		ReasoningTokens:         0,
+		ReasoningContent:        false,
+		FinishReason:            "",
+		ResponsePreview:         "",
+		Error:                   "",
+	}
+	raw, err := json.Marshal(withEmpty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"requested_schema":{}`) {
+		t.Fatalf("empty requested_schema omitted: %s", raw)
+	}
+	var round modelprobe.Evidence
+	if unmarshalErr := json.Unmarshal(raw, &round); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
+	}
+	if round.RequestedSchema == nil {
+		t.Fatalf("empty requested_schema lost after round-trip: %s", raw)
+	}
+
+	withoutSchema := withEmpty
+	withoutSchema.RequestedSchema = nil
+	rawNil, err := json.Marshal(withoutSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawNil), `"requested_schema"`) {
+		t.Fatalf("nil requested_schema should be omitted: %s", rawNil)
+	}
+}
