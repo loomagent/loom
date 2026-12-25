@@ -79,7 +79,7 @@ var contextWindowLimitPatterns = []*regexp.Regexp{ //nolint:gochecknoglobals // 
 	// "context length limit is 131072" / "max context length: 262144"
 	regexp.MustCompile(`(?i)max(?:imum)?\s+context\s+(?:length|window|size)\s*(?:is|of|:)?\s*(\d[\d,]*)`),
 	// "context_length_exceeded ... limit of 200000 tokens" / "exceeds the limit of 131072"
-	regexp.MustCompile(`(?i)(?:context\s+(?:length|window)|input\s+length|token\s+limit)[^.\n]{0,60}?(?:limit|max(?:imum)?)\s*(?:is|of|:)?\s*(\d[\d,]*)\s*tokens?`),
+	regexp.MustCompile(`(?i)(?:context[\s_]+(?:length|window)(?:_exceeded)?|input\s+length|token\s+limit)[^.\n]{0,80}?(?:limit|max(?:imum)?)\s*(?:is|of|:)?\s*(\d[\d,]*)\s*tokens?`),
 	// "prompt is too long: 210000 tokens > 200000 maximum"
 	regexp.MustCompile(`(?i)(?:prompt|input|context|messages?)[^.\n]{0,40}>\s*(\d[\d,]*)\s*(?:maximum|max)\b`),
 	// Chinese official messages: "最大上下文长度为 131072" / "上下文长度上限 128000"

@@ -228,6 +228,44 @@ func TestDSMLFinalAnswerStripsFullBlockAndPreservesNormalAngleBrackets(t *testin
 	})
 }
 
+func TestDSMLFinalAnswerUnclosedProseOpenerStillStripsOrphanCloser(t *testing.T) {
+	t.Parallel()
+	frames := []*loom.Chunk{
+		{ContentDelta: "说明：<｜DSML｜ calls> 这是正文提及，末尾漏出 </｜DSML｜ parameter>", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: loom.FinishReasonStop, Usage: nil, Model: "deepseek/v4"},
+	}
+	var obs []loom.LeakedMarkupObservation
+	ctx := loom.WithLeakedMarkupObserver(t.Context(), func(_ context.Context, o loom.LeakedMarkupObservation) {
+		obs = append(obs, o)
+	})
+	model := &finalStreamModel{frames: frames, err: nil, streamErr: nil, beforeRecv: nil, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+	var resp *loom.ChatResponse
+	_, err := loom.Run(ctx, func(runCtx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		var finalErr error
+		resp, finalErr = loom.StreamLLMToFinalAnswer(runCtx, w, "final", model, loom.ChatRequest{
+			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("explain")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+		})
+		return finalErr
+	}, loom.RunOptions{ConversationID: "dsml-prose-plus-orphan", Sinks: nil, StrictSink: false, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, CaptureContent: false, AgentName: "", SpanAttributes: nil})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp.Content != "说明：<｜DSML｜ calls> 这是正文提及，末尾漏出" {
+		t.Fatalf("resp.Content = %q", resp.Content)
+	}
+	if len(obs) != 1 || obs[0].Kind != "dsml_orphan_closer" {
+		t.Fatalf("obs = %+v, want 1 dsml_orphan_closer", obs)
+	}
+}
+
 func TestDSMLStepRecoveryRecoversDeclaredTool(t *testing.T) {
 	t.Parallel()
 

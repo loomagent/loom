@@ -242,10 +242,12 @@ func (f *dsmlFinalStreamFilter) drainBlock(final bool, addedBytes int) string {
 		if dsmlInvokeOpenRE.MatchString(afterOpener) {
 			f.blockConfirmed = true
 		} else if len(afterOpener) > dsmlBlockConfirmBytes {
-			// Ordinary prose mentioning an unclosed opener (e.g. explaining DSML syntax).
-			prose := f.blockLeadingWS + buf
+			// Ordinary prose mentioning an unclosed opener: emit the opener verbatim,
+			// then continue scanning the tail for orphan closers or later DSML blocks.
+			prefix := f.blockLeadingWS + buf[:f.blockOpenLen]
+			tail := buf[f.blockOpenLen:]
 			f.resetBlock()
-			return prose
+			return prefix + f.process(tail, final)
 		}
 	}
 	if !final {
@@ -266,9 +268,10 @@ func (f *dsmlFinalStreamFilter) drainBlock(final bool, addedBytes int) string {
 		f.resetBlock()
 		return ""
 	}
-	prose := f.blockLeadingWS + buf
+	prefix := f.blockLeadingWS + buf[:f.blockOpenLen]
+	tail := buf[f.blockOpenLen:]
 	f.resetBlock()
-	return prose
+	return prefix + f.process(tail, true)
 }
 
 func (f *dsmlFinalStreamFilter) process(s string, final bool) string {

@@ -61,9 +61,13 @@ func lineHandleValues(line string) []string {
 
 func truncateIdentifierLine(line string) string {
 	count := 0
+	cutAt := -1
 	for offset := range line {
 		if count == maxIdentifierLineRunes-1 {
-			return line[:offset] + "…"
+			cutAt = offset
+		}
+		if count == maxIdentifierLineRunes {
+			return line[:cutAt] + "…"
 		}
 		count++
 	}

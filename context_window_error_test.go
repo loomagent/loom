@@ -31,6 +31,11 @@ func TestParseContextWindowLimit(t *testing.T) {
 			want: 1000000,
 		},
 		{
+			name: "context_length_exceeded_underscore_limit_of",
+			msg:  "context_length_exceeded: exceeds the limit of 200000 tokens",
+			want: 200000,
+		},
+		{
 			name: "anthropic_prompt_too_long",
 			msg:  "prompt is too long: 210500 tokens > 200000 maximum",
 			want: 200000,
