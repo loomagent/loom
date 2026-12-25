@@ -118,6 +118,9 @@ func ErrorClassOf(err error) (ErrorClass, bool) {
 	if _, ok := errors.AsType[*ObservationError](err); ok {
 		return ErrorClassPermanent, true
 	}
+	if errors.Is(err, ErrContextWindowExceeded) || errors.Is(err, ErrReasoningLoop) || errors.Is(err, ErrRunawayToolArguments) {
+		return ErrorClassPermanent, true
+	}
 	var classified *ClassifiedError
 	if !errors.As(err, &classified) {
 		return ErrorClassUnknown, false

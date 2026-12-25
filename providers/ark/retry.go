@@ -31,7 +31,12 @@ func (classifier) ClassifyError(err error) loom.ErrorClass {
 	if err == nil {
 		return loom.ErrorClassUnknown
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, loom.ErrSensitiveContentRisk) {
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, loom.ErrSensitiveContentRisk) ||
+		errors.Is(err, loom.ErrContextWindowExceeded) ||
+		errors.Is(err, loom.ErrReasoningLoop) ||
+		errors.Is(err, loom.ErrRunawayToolArguments) {
 		return loom.ErrorClassPermanent
 	}
 	if apiErr, ok := errors.AsType[*arkmodel.APIError](err); ok {

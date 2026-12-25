@@ -115,11 +115,12 @@ func normalizeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if _, ok := errors.AsType[*APIError](err); ok {
-		return err
+	if apiErr, ok := errors.AsType[*APIError](err); ok {
+		return wrapZhipuContextWindow(apiErr, err)
 	}
 	if e, ok := errors.AsType[*openai.Error](err); ok {
-		return apiErrorFromSDK(e, err)
+		apiErr := apiErrorFromSDK(e, err)
+		return wrapZhipuContextWindow(apiErr, apiErr)
 	}
 	if raw := openaicompat.StreamErrorBody(err); len(raw) > 0 {
 		var body struct {
@@ -128,10 +129,26 @@ func normalizeError(err error) error {
 			RequestID string `json:"request_id"`
 		}
 		if jsonv2.Unmarshal(raw, &body) == nil && body.Code != nil {
-			return &APIError{Code: fmt.Sprint(body.Code), Message: body.Message, RequestID: body.RequestID, Cause: err, StatusCode: 0, Header: nil}
+			apiErr := &APIError{Code: fmt.Sprint(body.Code), Message: body.Message, RequestID: body.RequestID, Cause: err, StatusCode: 0, Header: nil}
+			return wrapZhipuContextWindow(apiErr, apiErr)
 		}
 	}
 	return err
+}
+
+const codeModelContextWindowExceeded = "model_context_window_exceeded"
+
+func wrapZhipuContextWindow(apiErr *APIError, cause error) error {
+	if apiErr == nil || errors.Is(cause, loom.ErrContextWindowExceeded) {
+		return cause
+	}
+	if apiErr.Code == "1261" || apiErr.Code == codeModelContextWindowExceeded || apiErr.StatusCode == http.StatusRequestEntityTooLarge {
+		return loom.WrapContextWindowExceeded(cause, loom.ParseContextWindowLimit(apiErr.Message))
+	}
+	if apiErr.StatusCode == http.StatusBadRequest && openaicompat.IsContextWindowMessage(apiErr.Message) {
+		return loom.WrapContextWindowExceeded(cause, loom.ParseContextWindowLimit(apiErr.Message))
+	}
+	return cause
 }
 
 // apiErrorFromSDK builds an APIError from the SDK error e found in err,
@@ -170,7 +187,12 @@ func (classifier) ClassifyError(err error) loom.ErrorClass {
 	if err == nil {
 		return loom.ErrorClassUnknown
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, loom.ErrSensitiveContentRisk) {
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, loom.ErrSensitiveContentRisk) ||
+		errors.Is(err, loom.ErrContextWindowExceeded) ||
+		errors.Is(err, loom.ErrReasoningLoop) ||
+		errors.Is(err, loom.ErrRunawayToolArguments) {
 		return loom.ErrorClassPermanent
 	}
 	if e, ok := errors.AsType[*APIError](err); ok {
@@ -181,7 +203,7 @@ func (classifier) ClassifyError(err error) loom.ErrorClass {
 			return loom.ErrorClassTransient
 		case "1000", "1001", "1003", "1005", "1113", "1210", "1211", "1212", "1213", "1214", "1215", "1220", "1221", "1222", "1261", "1301",
 			"1308", "1309", "1310", "1311", "1313", "1314", "1315", "1316", "1317", "1318", "1319", "1320", "1321",
-			"model_context_window_exceeded", "invalid_finish_reason":
+			codeModelContextWindowExceeded, "invalid_finish_reason":
 			return loom.ErrorClassPermanent
 		}
 		// Unknown 429s receive only the finite transient budget; never a long

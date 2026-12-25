@@ -334,7 +334,46 @@ func normalizeDeepSeekError(err error) error {
 	if isDeepSeekContentExistsRisk(err) {
 		return fmt.Errorf("%w: %w", loom.ErrSensitiveContentRisk, err)
 	}
+	if msg, ok := deepSeekContextWindowMessage(err); ok {
+		return loom.WrapContextWindowExceeded(err, loom.ParseContextWindowLimit(msg))
+	}
 	return err
+}
+
+const contextLengthExceededCode = "context_length_exceeded"
+
+func deepSeekContextWindowMessage(err error) (string, bool) {
+	if apiErr, ok := errors.AsType[*openai.Error](err); ok {
+		if apiErr.StatusCode == http.StatusRequestEntityTooLarge {
+			return apiErr.Message, true
+		}
+		if apiErr.StatusCode != http.StatusBadRequest {
+			return "", false
+		}
+		if apiErr.Code == contextLengthExceededCode || apiErr.Type == contextLengthExceededCode {
+			return apiErr.Message, true
+		}
+		if openaicompat.IsContextWindowMessage(apiErr.Message) {
+			return apiErr.Message, true
+		}
+		return "", false
+	}
+	raw := openaicompat.StreamErrorBody(err)
+	if len(raw) == 0 {
+		return "", false
+	}
+	var body struct {
+		Code    string `json:"code"`
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	}
+	if jsonv2.Unmarshal(raw, &body) != nil {
+		return "", false
+	}
+	if body.Code == contextLengthExceededCode || body.Type == contextLengthExceededCode || openaicompat.IsContextWindowMessage(body.Message) {
+		return body.Message, true
+	}
+	return "", false
 }
 
 // DeepSeek may append its diagnostic request ID to this business error. Match

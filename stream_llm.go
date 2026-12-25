@@ -120,6 +120,8 @@ func streamStep(
 		usage:             nil,
 		finishReason:      "",
 		modelID:           "",
+		reasoningGuard:    reasoningLoopGuard{lastCheckedLen: 0},
+		argsGuard:         runawayToolArgsGuard{byIndex: nil},
 	}
 
 	// Stage 1: consume the stream until the first reasoning chunk or EOF.
@@ -138,6 +140,7 @@ func streamStep(
 
 	// Stage 3: collect the accumulated tool calls and build the ChatResponse.
 	resp := acc.response(w)
+	sanitizeStepDSML(ctx, "step", resp, req.Tools, func() string { return resolveCallID(w) })
 
 	// Stage 4: emit LLMCalled, so a sink can accumulate usage at the step and turn
 	// level. Without a usage frame it is not emitted, which avoids polluting the
@@ -163,6 +166,8 @@ type stepAccumulator struct {
 	usage             *Usage
 	finishReason      FinishReason
 	modelID           string
+	reasoningGuard    reasoningLoopGuard
+	argsGuard         runawayToolArgsGuard
 }
 
 // consume handles one chunk. With rs non-nil, reasoning is emitted live; otherwise
@@ -181,6 +186,9 @@ func (a *stepAccumulator) consume(ctx context.Context, chunk *Chunk, rs Reasonin
 	}
 	if chunk.ReasoningContentDelta != "" {
 		a.totalReasoning.WriteString(chunk.ReasoningContentDelta)
+		if guardErr := a.reasoningGuard.check(a.totalReasoning.String()); guardErr != nil {
+			return guardErr
+		}
 		if rs == nil {
 			a.bufferedReasoning.WriteString(chunk.ReasoningContentDelta)
 		} else if appendTextErr := rs.AppendText(ctx, chunk.ReasoningContentDelta); appendTextErr != nil {
@@ -190,7 +198,9 @@ func (a *stepAccumulator) consume(ctx context.Context, chunk *Chunk, rs Reasonin
 	if chunk.ContentDelta != "" {
 		a.content.WriteString(chunk.ContentDelta)
 	}
-	a.addToolCallDeltas(chunk.ToolCallDeltas)
+	if argsErr := a.addToolCallDeltas(chunk.ToolCallDeltas); argsErr != nil {
+		return argsErr
+	}
 	if chunk.FinishReason != "" {
 		a.finishReason = chunk.FinishReason
 	}
@@ -203,7 +213,7 @@ func (a *stepAccumulator) consume(ctx context.Context, chunk *Chunk, rs Reasonin
 	return nil
 }
 
-func (a *stepAccumulator) addToolCallDeltas(deltas []ToolCallDelta) {
+func (a *stepAccumulator) addToolCallDeltas(deltas []ToolCallDelta) error {
 	for _, d := range deltas {
 		cur, ok := a.toolCalls[d.Index]
 		if !ok {
@@ -211,8 +221,12 @@ func (a *stepAccumulator) addToolCallDeltas(deltas []ToolCallDelta) {
 			a.toolCalls[d.Index] = cur
 			a.toolCallsOrder = append(a.toolCallsOrder, d.Index)
 		}
+		if guardErr := a.argsGuard.checkDelta(d.Index, d.Arguments); guardErr != nil {
+			return guardErr
+		}
 		cur.Arguments += d.Arguments
 	}
+	return nil
 }
 
 // consumeUntilReasoning buffers frames until the first reasoning frame or EOF,

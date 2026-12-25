@@ -74,3 +74,20 @@ var ErrSensitiveContentRisk = errors.New("loom: sensitive content risk")
 // [errors.Is] and records Status=failed with
 // CloseReason.Code="output_truncated".
 var ErrOutputTruncated = errors.New("loom: output truncated")
+
+// ErrContextWindowExceeded means the provider rejected the request because the
+// input prompt (or prompt + max_tokens) exceeded the model's context window.
+// Providers map their official error codes/types onto [ContextWindowExceededError]
+// (which matches this sentinel via [errors.Is]); upper layers must not match
+// provider-specific error wording.
+var ErrContextWindowExceeded = errors.New("loom: context window exceeded")
+
+// ErrReasoningLoop means a streaming response degenerated into verbatim
+// repetition inside its reasoning channel and was closed by the stream guard.
+// It is never treated as a transient transport error.
+var ErrReasoningLoop = errors.New("loom: reasoning loop detected")
+
+// ErrRunawayToolArguments means a streaming tool call's arguments degenerated
+// into a repeating short unit or exceeded the single-call argument cap and was
+// closed by the stream guard. It is never treated as a transient transport error.
+var ErrRunawayToolArguments = errors.New("loom: runaway tool arguments detected")

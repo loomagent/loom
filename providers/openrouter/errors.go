@@ -28,6 +28,7 @@ type APIError struct {
 	Header       http.Header
 	Cause        error
 	moderation   bool
+	providerRaw  string
 	raw          jsontext.Value
 }
 
@@ -45,7 +46,7 @@ func (e *APIError) Is(target error) bool {
 
 func checkFinish(reason string) error {
 	if reason == "error" {
-		return &APIError{StatusCode: http.StatusOK, Code: http.StatusBadGateway, ErrorType: "unmapped", Message: "inference ended with finish_reason=error", ProviderCode: "", RequestID: "", Header: nil, Cause: nil, moderation: false, raw: nil}
+		return &APIError{StatusCode: http.StatusOK, Code: http.StatusBadGateway, ErrorType: "unmapped", Message: "inference ended with finish_reason=error", ProviderCode: "", RequestID: "", Header: nil, Cause: nil, moderation: false, providerRaw: "", raw: nil}
 	}
 	return nil
 }
@@ -54,8 +55,8 @@ func normalizeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if _, ok := errors.AsType[*APIError](err); ok {
-		return err
+	if apiErr, ok := errors.AsType[*APIError](err); ok {
+		return wrapOpenRouterContextWindow(apiErr, err)
 	}
 	if sdk, ok := errors.AsType[*openai.Error](err); ok {
 		out := decodeAPIError([]byte(sdk.RawJSON()), sdk.StatusCode, err)
@@ -69,14 +70,39 @@ func normalizeError(err error) error {
 				out.RequestID = out.Header.Get("X-Request-ID")
 			}
 		}
-		return out
+		return wrapOpenRouterContextWindow(out, out)
 	}
 	if raw := openaicompat.StreamErrorBody(err); len(raw) > 0 {
 		if out := decodeStreamAPIError(raw, err); out != nil {
-			return out
+			return wrapOpenRouterContextWindow(out, out)
 		}
 	}
 	return err
+}
+
+func wrapOpenRouterContextWindow(apiErr *APIError, cause error) error {
+	if apiErr == nil || errors.Is(cause, loom.ErrContextWindowExceeded) {
+		return cause
+	}
+	if apiErr.Code == http.StatusRequestEntityTooLarge || apiErr.StatusCode == http.StatusRequestEntityTooLarge {
+		return loom.WrapContextWindowExceeded(cause, parseOpenRouterContextLimit(apiErr))
+	}
+	if apiErr.Code == http.StatusBadRequest {
+		if apiErr.ErrorType == "context_length_exceeded" ||
+			apiErr.ProviderCode == "context_length_exceeded" ||
+			openaicompat.IsContextWindowMessage(apiErr.Message) ||
+			openaicompat.IsContextWindowMessage(apiErr.providerRaw) {
+			return loom.WrapContextWindowExceeded(cause, parseOpenRouterContextLimit(apiErr))
+		}
+	}
+	return cause
+}
+
+func parseOpenRouterContextLimit(apiErr *APIError) uint64 {
+	if limit := loom.ParseContextWindowLimit(apiErr.Message); limit > 0 {
+		return limit
+	}
+	return loom.ParseContextWindowLimit(apiErr.providerRaw)
 }
 
 // decodeStreamAPIError decodes an error body that arrived inside a stream,
@@ -102,16 +128,23 @@ func decodeAPIError(raw []byte, status int, cause error) *APIError {
 		Code     int    `json:"code"`
 		Message  string `json:"message"`
 		Metadata struct {
-			ErrorType    string   `json:"error_type"`
-			ProviderCode string   `json:"provider_code"`
-			Reasons      []string `json:"reasons"`
-			FlaggedInput string   `json:"flagged_input"`
-			ProviderName string   `json:"provider_name"`
-			ModelSlug    string   `json:"model_slug"`
+			ErrorType    string         `json:"error_type"`
+			ProviderCode string         `json:"provider_code"`
+			Reasons      []string       `json:"reasons"`
+			FlaggedInput string         `json:"flagged_input"`
+			ProviderName string         `json:"provider_name"`
+			ModelSlug    string         `json:"model_slug"`
+			Raw          jsontext.Value `json:"raw"`
 		} `json:"metadata"`
 	}
-	if jsonv2.Unmarshal(raw, &body) != nil || body.Code < 400 || body.Code > 599 {
+	if jsonv2.Unmarshal(raw, &body) != nil {
 		return nil //nolint:nilerr // a body that does not decode as an error envelope is not an API error
+	}
+	if body.Code == 0 && status >= 400 && status <= 599 && body.Message != "" {
+		body.Code = status
+	}
+	if body.Code < 400 || body.Code > 599 {
+		return nil
 	}
 	meta := body.Metadata
 	// A numeric 403 alone is ambiguous (permissions, budget, guardrails).
@@ -125,7 +158,13 @@ func decodeAPIError(raw []byte, status int, cause error) *APIError {
 			risk = len(meta.Reasons) > 0 && meta.FlaggedInput != "" && meta.ProviderName != "" && meta.ModelSlug != ""
 		}
 	}
-	return &APIError{StatusCode: status, Code: body.Code, ErrorType: meta.ErrorType, ProviderCode: meta.ProviderCode, Message: body.Message, Cause: cause, moderation: risk, raw: append(jsontext.Value(nil), raw...), RequestID: "", Header: nil}
+	providerRaw := ""
+	if len(meta.Raw) > 0 && string(meta.Raw) != "null" {
+		if err := jsonv2.Unmarshal(meta.Raw, &providerRaw); err != nil {
+			providerRaw = string(meta.Raw)
+		}
+	}
+	return &APIError{StatusCode: status, Code: body.Code, ErrorType: meta.ErrorType, ProviderCode: meta.ProviderCode, Message: body.Message, Cause: cause, moderation: risk, providerRaw: providerRaw, raw: append(jsontext.Value(nil), raw...), RequestID: "", Header: nil}
 }
 
 // completionError covers top-level HTTP-200 errors and choice-local failures
@@ -150,7 +189,7 @@ func completionError(out *openai.ChatCompletion) error {
 		}
 		if err := decodeAPIError(raw, http.StatusOK, nil); err != nil {
 			err.RequestID = body.ID
-			return err
+			return wrapOpenRouterContextWindow(err, err)
 		}
 		return errors.New("openrouter: malformed completion error")
 	}
