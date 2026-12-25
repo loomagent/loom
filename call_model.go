@@ -174,6 +174,9 @@ func callModelOnce(ctx context.Context, purpose string, model ChatModel, req Cha
 	llmCtx, span := startLLMSpan(ctx, model, req, purpose, captureContent)
 	span.SetAttributes(attribute.Bool(attrGenAIRequestIsStream, false))
 	resp, err := ObserveChat(llmCtx, info, func(callCtx context.Context) (*ChatResponse, error) { return model.Chat(callCtx, req) }, WithObservedRequest(req))
+	if err == nil && resp != nil {
+		sanitizeStepDSML(llmCtx, "unary", resp, req.Tools, nil)
+	}
 	finalizeLLMSpan(span, resp, captureContent, err)
 	if resp != nil && nonZeroUsage(resp.Usage) {
 		if scope := usageScopeFromContext(ctx); scope != nil {

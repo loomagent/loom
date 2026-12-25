@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/packages/ssestream"
@@ -54,8 +55,8 @@ func normalizeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if _, ok := errors.AsType[*APIError](err); ok {
-		return err
+	if apiErr, ok := errors.AsType[*APIError](err); ok {
+		return wrapOpenRouterContextWindow(apiErr, err)
 	}
 	if sdk, ok := errors.AsType[*openai.Error](err); ok {
 		out := decodeAPIError([]byte(sdk.RawJSON()), sdk.StatusCode, err)
@@ -69,14 +70,40 @@ func normalizeError(err error) error {
 				out.RequestID = out.Header.Get("X-Request-ID")
 			}
 		}
-		return out
+		return wrapOpenRouterContextWindow(out, out)
 	}
 	if raw := openaicompat.StreamErrorBody(err); len(raw) > 0 {
 		if out := decodeStreamAPIError(raw, err); out != nil {
-			return out
+			return wrapOpenRouterContextWindow(out, out)
 		}
 	}
 	return err
+}
+
+func wrapOpenRouterContextWindow(apiErr *APIError, cause error) error {
+	if apiErr == nil || errors.Is(cause, loom.ErrContextWindowExceeded) {
+		return cause
+	}
+	if apiErr.Code == http.StatusRequestEntityTooLarge {
+		return loom.WrapContextWindowExceeded(cause, parseOpenRouterContextLimit(apiErr))
+	}
+	if apiErr.Code == http.StatusBadRequest {
+		rawLower := strings.ToLower(string(apiErr.raw))
+		if apiErr.ErrorType == "context_length_exceeded" ||
+			apiErr.ProviderCode == "context_length_exceeded" ||
+			openaicompat.IsContextWindowMessage(apiErr.Message) ||
+			strings.Contains(rawLower, "context_length_exceeded") {
+			return loom.WrapContextWindowExceeded(cause, parseOpenRouterContextLimit(apiErr))
+		}
+	}
+	return cause
+}
+
+func parseOpenRouterContextLimit(apiErr *APIError) uint64 {
+	if limit := loom.ParseContextWindowLimit(apiErr.Message); limit > 0 {
+		return limit
+	}
+	return loom.ParseContextWindowLimit(string(apiErr.raw))
 }
 
 // decodeStreamAPIError decodes an error body that arrived inside a stream,
@@ -150,7 +177,7 @@ func completionError(out *openai.ChatCompletion) error {
 		}
 		if err := decodeAPIError(raw, http.StatusOK, nil); err != nil {
 			err.RequestID = body.ID
-			return err
+			return wrapOpenRouterContextWindow(err, err)
 		}
 		return errors.New("openrouter: malformed completion error")
 	}

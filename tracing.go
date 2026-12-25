@@ -115,6 +115,7 @@ const (
 	attrLoomLLMPurpose     = "loom.llm.purpose"
 	attrLoomCloseStatus    = "loom.close.status"
 	attrLoomCloseCode      = "loom.close.code"
+	attrLoomGuardTriggered = "loom.guard.triggered"
 )
 
 // gen_ai.span.kind values.
@@ -274,6 +275,11 @@ func finalizeLLMSpan(span trace.Span, resp *ChatResponse, captureContent bool, e
 		}
 	}
 	if err != nil {
+		if errors.Is(err, ErrReasoningLoop) {
+			span.SetAttributes(attribute.String(attrLoomGuardTriggered, "reasoning_loop"))
+		} else if errors.Is(err, ErrRunawayToolArguments) {
+			span.SetAttributes(attribute.String(attrLoomGuardTriggered, "runaway_tool_args"))
+		}
 		recordSpanOutcome(span, err)
 		span.End()
 		return

@@ -45,6 +45,10 @@ type Config struct {
 	// framework bounds the loop it introduced itself; zero uses
 	// defaultMaxConsecutiveRefusals, and there is deliberately no way to switch it off.
 	MaxConsecutiveRefusals uint64
+	// MaxConsecutiveRepeatedCalls bounds consecutive executed tool calls with
+	// identical tool name, canonicalized arguments, and identical output/error
+	// digest. Zero uses [DefaultMaxConsecutiveRepeatedCalls].
+	MaxConsecutiveRepeatedCalls uint64
 	// SoftLandingPrompt is appended as a system message before the final call.
 	SoftLandingPrompt string
 	// ToolPhaseEndedPrompt is appended as a system message once the tool phase has ended, so the
@@ -231,8 +235,9 @@ type Result struct {
 	// committed the answer. The caller must not write it a second time.
 	FinalAnswerCommitted bool
 	// FinalizationReason identifies how the streaming final phase was entered.
-	// Values are terminal_tool, natural_finish, tool_budget, step_limit,
-	// deadline, no_tools, and policy. It is empty for a buffered natural finish.
+	// Values are terminal_tool, natural_finish, tool_budget,
+	// repeated_tool_calls, step_limit, deadline, no_tools, and policy. It is
+	// empty for a buffered natural finish.
 	FinalizationReason string
 	Messages           []loom.Message
 	SoftLanded         bool
@@ -342,6 +347,7 @@ type runner struct {
 	freeTools     map[string]bool
 	terminalTools map[string]bool
 	maxRefusals   uint64
+	repeatGuard   repeatCallGuard
 	// A registry that still offers a phase-ending tool must not be force-finalized
 	// by research exhaustion: the model is instructed to end the phase through that
 	// tool on its own, and a tool-free soft landing would bypass it.
@@ -393,6 +399,7 @@ func newRunner(w loom.Writer, finalWriter loom.TurnWriter, cfg Config) (*runner,
 		freeTools:             freeTools,
 		terminalTools:         terminalTools,
 		maxRefusals:           maxRefusals,
+		repeatGuard:           newRepeatCallGuard(cfg.MaxConsecutiveRepeatedCalls),
 		hasPhaseEnd:           len(terminalTools) > 0,
 		refusedInARow:         0,
 		lastRequestTools:      nil,
@@ -762,7 +769,7 @@ func (r *runner) finalResult(step uint64, plan StepPlan, response *loom.ChatResp
 		FinalAnswerCommitted: r.finalWriter != nil,
 		FinalizationReason:   r.finalizationReason,
 		Messages:             appendResponse(plan.Messages, response),
-		SoftLanded:           (r.finalWriter == nil && !r.toolPhaseEnded) || r.finalizationReason == "step_limit" || r.finalizationReason == "deadline" || r.finalizationReason == reasonToolBudget,
+		SoftLanded:           (r.finalWriter == nil && !r.toolPhaseEnded) || r.finalizationReason == "step_limit" || r.finalizationReason == "deadline" || r.finalizationReason == reasonToolBudget || r.finalizationReason == reasonRepeatedToolCalls,
 		Steps:                step + 1,
 		ToolPhaseEnded:       true,
 		EndedByTool:          r.endedByTool,
@@ -826,7 +833,7 @@ func (r *runner) applyFinishPolicies(ctx context.Context, step uint64, state Sta
 // handleToolCalls executes or refuses the requested batch, runs after-tools
 // policies and bounds consecutive refused batches.
 func (r *runner) handleToolCalls(ctx context.Context, step uint64, state State, plan StepPlan, response *loom.ChatResponse) (*Result, bool, error) {
-	results, executed, lastRefusal, err := r.runBatch(ctx, step, state, plan, response.ToolCalls)
+	results, executedPositions, lastRefusal, err := r.runBatch(ctx, step, state, plan, response.ToolCalls)
 	if err != nil {
 		return nil, true, err
 	}
@@ -847,8 +854,15 @@ func (r *runner) handleToolCalls(ctx context.Context, step uint64, state State, 
 	if r.finalWriter != nil && r.finalizationReason != "" {
 		return nil, false, nil
 	}
-	if executed {
+	if len(executedPositions) > 0 {
 		r.refusedInARow = 0
+		if tripped, toolName, count := r.repeatGuard.observe(results, executedPositions); tripped {
+			if r.finalWriter != nil {
+				r.finalizationReason = reasonRepeatedToolCalls
+				return nil, false, nil
+			}
+			return nil, true, fmt.Errorf("%s: step %d: %w", r.purpose, step+1, &RepeatedToolCallsError{ToolName: toolName, Count: count})
+		}
 		return nil, false, nil
 	}
 	r.refusedInARow++
@@ -868,7 +882,7 @@ func (r *runner) handleToolCalls(ctx context.Context, step uint64, state State, 
 
 // runBatch refuses a batch that mixes a terminal tool with other calls, and
 // otherwise executes it within the run's budgets.
-func (r *runner) runBatch(ctx context.Context, step uint64, state State, plan StepPlan, calls []loom.ToolCall) ([]loom.ToolExecResult, bool, string, error) {
+func (r *runner) runBatch(ctx context.Context, step uint64, state State, plan StepPlan, calls []loom.ToolCall) ([]loom.ToolExecResult, []int, string, error) {
 	if reason := mixedTerminalBatch(calls, r.terminalTools); reason != "" {
 		// Nothing in this batch runs; every call still gets a result, because the next
 		// request is invalid without one per call id.
@@ -876,19 +890,19 @@ func (r *runner) runBatch(ctx context.Context, step uint64, state State, plan St
 		for _, call := range calls {
 			result, rejectToolCallErr := rejectToolCall(ctx, r.w, call, "terminal_tool_not_alone", reason)
 			if rejectToolCallErr != nil {
-				return nil, false, "", fmt.Errorf("%s: step %d reject batch: %w", r.purpose, step+1, rejectToolCallErr)
+				return nil, nil, "", fmt.Errorf("%s: step %d reject batch: %w", r.purpose, step+1, rejectToolCallErr)
 			}
 			results = append(results, result)
 		}
-		return results, false, "terminal_tool_not_alone", nil
+		return results, nil, "terminal_tool_not_alone", nil
 	}
 	previousUses := r.totalUses
-	results, executed, lastRefusal, err := executeStepTools(ctx, r.w, state, r.cfg, plan.Tools, calls, &r.totalUses, r.uses, r.freeTools, r.terminalTools)
+	results, executedPositions, lastRefusal, err := executeStepTools(ctx, r.w, state, r.cfg, plan.Tools, calls, &r.totalUses, r.uses, r.freeTools, r.terminalTools)
 	if r.totalUses > previousUses {
 		r.toolRounds++
 	}
 	if err != nil {
-		return nil, false, "", fmt.Errorf("%s: step %d tools: %w", r.purpose, step+1, err)
+		return nil, nil, "", fmt.Errorf("%s: step %d tools: %w", r.purpose, step+1, err)
 	}
 	for _, result := range results {
 		if result.Err == nil && r.terminalTools[result.Call.Name] {
@@ -897,7 +911,7 @@ func (r *runner) runBatch(ctx context.Context, step uint64, state State, plan St
 			r.finalizationReason = "terminal_tool"
 		}
 	}
-	return results, executed, lastRefusal, nil
+	return results, executedPositions, lastRefusal, nil
 }
 
 // applyAfterToolsPolicies runs after-tools policies in order. It reports done

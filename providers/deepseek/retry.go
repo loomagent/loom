@@ -38,7 +38,10 @@ func (classifier) ClassifyError(err error) loom.ErrorClass {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return loom.ErrorClassPermanent
 	}
-	if errors.Is(err, loom.ErrSensitiveContentRisk) {
+	if errors.Is(err, loom.ErrSensitiveContentRisk) ||
+		errors.Is(err, loom.ErrContextWindowExceeded) ||
+		errors.Is(err, loom.ErrReasoningLoop) ||
+		errors.Is(err, loom.ErrRunawayToolArguments) {
 		return loom.ErrorClassPermanent
 	}
 	if apiErr, ok := errors.AsType[*openai.Error](err); ok {

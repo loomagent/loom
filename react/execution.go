@@ -20,14 +20,14 @@ var ErrInvalidToolExecution = errors.New("invalid tool executor results")
 
 // executeStepTools reserves in model order before handing an eligible batch to
 // a scheduler. Rejected calls keep their original position in model history.
-func executeStepTools(ctx context.Context, w loom.Writer, state State, cfg Config, visible []loom.ToolInfo, calls []loom.ToolCall, total *uint64, uses map[string]uint64, free, terminal map[string]bool) ([]loom.ToolExecResult, bool, string, error) {
+func executeStepTools(ctx context.Context, w loom.Writer, state State, cfg Config, visible []loom.ToolInfo, calls []loom.ToolCall, total *uint64, uses map[string]uint64, free, terminal map[string]bool) ([]loom.ToolExecResult, []int, string, error) {
 	names := make([]string, 0, len(visible))
 	for _, info := range visible {
 		names = append(names, info.Name)
 	}
 	registry, err := cfg.Tools.Subset(names)
 	if err != nil {
-		return nil, false, "", err
+		return nil, nil, "", err
 	}
 	results := make([]loom.ToolExecResult, len(calls))
 	pending := make([]loom.ToolCall, 0, len(calls))
@@ -41,7 +41,7 @@ func executeStepTools(ctx context.Context, w loom.Writer, state State, cfg Confi
 			refusal = code
 			result, rejectToolCallErr := rejectToolCall(ctx, w, call, code, reason)
 			if rejectToolCallErr != nil {
-				return nil, false, refusal, rejectToolCallErr
+				return nil, nil, refusal, rejectToolCallErr
 			}
 			results[i] = result
 			continue
@@ -53,15 +53,15 @@ func executeStepTools(ctx context.Context, w loom.Writer, state State, cfg Confi
 		}
 	}
 	if len(pending) == 0 {
-		return results, false, refusal, nil
+		return results, nil, refusal, nil
 	}
 	if reserveErr := reserveStepBatch(ctx, state, cfg, *total, previousUses, uses, reservations); reserveErr != nil {
-		return nil, false, refusal, reserveErr
+		return nil, nil, refusal, reserveErr
 	}
 	if runErr := runPendingTools(ctx, w, state, cfg, registry, pending, positions, results); runErr != nil {
-		return nil, false, refusal, runErr
+		return nil, nil, refusal, runErr
 	}
-	return results, true, refusal, nil
+	return results, positions, refusal, nil
 }
 
 // admitToolCall reserves budget for one call, or returns the refusal code and

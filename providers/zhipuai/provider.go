@@ -330,7 +330,7 @@ func finishError(reason string) error {
 		return loom.ErrSensitiveContentRisk
 	case "network_error":
 		return errors.New("loom/zhipuai: inference network_error")
-	case "model_context_window_exceeded":
+	case codeModelContextWindowExceeded:
 		return &APIError{Code: reason, Message: "model context window exceeded", StatusCode: 0, RequestID: "", Header: nil, Cause: nil}
 	default:
 		return &APIError{Code: "invalid_finish_reason", Message: fmt.Sprintf("unexpected finish_reason %q", reason), StatusCode: 0, RequestID: "", Header: nil, Cause: nil}

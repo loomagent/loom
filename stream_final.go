@@ -57,21 +57,25 @@ func StreamLLMToFinalAnswer(ctx context.Context, w TurnWriter, purpose string, m
 	defer func() { _ = stream.Close() }()
 	response = &ChatResponse{Content: "", ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, FinishReason: "", Usage: Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}
 	f := &finalAnswerStreamer{
-		w:             w,
-		stream:        stream,
-		purpose:       purpose,
-		info:          info,
-		response:      response,
-		content:       strings.Builder{},
-		reasoning:     strings.Builder{},
-		details:       nil,
-		usage:         nil,
-		usageReported: false,
-		pending:       nil,
-		firstContent:  "",
-		answer:        nil,
-		prefixTools:   len(req.Tools) > 0,
-		toolCalled:    false,
+		w:              w,
+		stream:         stream,
+		purpose:        purpose,
+		info:           info,
+		response:       response,
+		content:        strings.Builder{},
+		reasoning:      strings.Builder{},
+		details:        nil,
+		usage:          nil,
+		usageReported:  false,
+		pending:        nil,
+		firstContent:   "",
+		answer:         nil,
+		prefixTools:    len(req.Tools) > 0,
+		toolCalled:     false,
+		reasoningGuard: reasoningLoopGuard{lastCheckedLen: 0},
+		argsGuard:      runawayToolArgsGuard{byIndex: nil},
+		dsmlFilter:     dsmlFinalStreamFilter{hold: "", inBlock: false, blockBuf: strings.Builder{}, strippedOrphans: false, strippedBlocks: false},
+		dsmlFlushed:    false,
 	}
 	// Settle usage before the final answer commits. The deferred call also covers
 	// failures while opening or consuming a stream, without counting usage twice.
@@ -82,6 +86,12 @@ func StreamLLMToFinalAnswer(ctx context.Context, w TurnWriter, purpose string, m
 	}
 	if f.toolCalled {
 		return response, f.drain()
+	}
+	if f.firstContent == "" {
+		if tail := f.flushDSML(ctx); tail != "" {
+			f.content.WriteString(tail)
+			f.firstContent = tail
+		}
 	}
 	if f.firstContent == "" {
 		return response, f.finish(ctx)
@@ -154,7 +164,11 @@ type finalAnswerStreamer struct {
 	prefixTools bool
 	// toolCalled reports a prefix-only tool call before any answer text; the
 	// stream stops there and nothing is committed.
-	toolCalled bool
+	toolCalled     bool
+	reasoningGuard reasoningLoopGuard
+	argsGuard      runawayToolArgsGuard
+	dsmlFilter     dsmlFinalStreamFilter
+	dsmlFlushed    bool
 }
 
 // settle copies the accumulated output into response and reports usage once.
@@ -226,6 +240,25 @@ func (f *finalAnswerStreamer) nextChunk() (*Chunk, bool, error) {
 	return chunk, false, nil
 }
 
+func (f *finalAnswerStreamer) applyToolCallDeltas(deltas []ToolCallDelta) (bool, error) {
+	if !f.prefixTools {
+		return false, ErrToolCallInFinalAnswer
+	}
+	if f.answer == nil {
+		// Stop before any answer opens; the reasoning item, if any, completes.
+		f.toolCalled = true
+		return true, nil
+	}
+	// The answer is already being delivered: the call is discarded, not executed,
+	// but runaway arguments still trip the guard so a degenerate stream terminates.
+	for _, d := range deltas {
+		if guardErr := f.argsGuard.checkDelta(d.Index, d.Arguments); guardErr != nil {
+			return false, guardErr
+		}
+	}
+	return false, nil
+}
+
 // apply records one frame and writes its deltas. It reports stop when the
 // first content frame must wait for the answer item to open.
 func (f *finalAnswerStreamer) apply(ctx context.Context, rs ReasoningStream, chunk *Chunk) (bool, error) {
@@ -239,16 +272,7 @@ func (f *finalAnswerStreamer) apply(ctx context.Context, rs ReasoningStream, chu
 		f.response.Model = chunk.Model
 	}
 	if len(chunk.ToolCallDeltas) > 0 {
-		if !f.prefixTools {
-			return false, ErrToolCallInFinalAnswer
-		}
-		if f.answer == nil {
-			// Stop before any answer opens; the reasoning item, if any, completes.
-			f.toolCalled = true
-			return true, nil
-		}
-		// The answer is already being delivered: the call is discarded, not executed.
-		return false, nil
+		return f.applyToolCallDeltas(chunk.ToolCallDeltas)
 	}
 	if len(chunk.ReasoningDetails) > 0 {
 		var elements []jsontext.Value
@@ -258,6 +282,9 @@ func (f *finalAnswerStreamer) apply(ctx context.Context, rs ReasoningStream, chu
 	}
 	if chunk.ReasoningContentDelta != "" {
 		f.reasoning.WriteString(chunk.ReasoningContentDelta)
+		if guardErr := f.reasoningGuard.check(f.reasoning.String()); guardErr != nil {
+			return false, guardErr
+		}
 		if appendTextErr := rs.AppendText(ctx, chunk.ReasoningContentDelta); appendTextErr != nil {
 			return false, appendTextErr
 		}
@@ -265,14 +292,18 @@ func (f *finalAnswerStreamer) apply(ctx context.Context, rs ReasoningStream, chu
 	if chunk.ContentDelta == "" {
 		return false, nil
 	}
-	f.content.WriteString(chunk.ContentDelta)
+	clean := f.dsmlFilter.Feed(chunk.ContentDelta)
+	if clean == "" {
+		return false, nil
+	}
+	f.content.WriteString(clean)
 	if f.answer == nil {
 		// Close the initial reasoning item before opening the answer.
 		// Only this single content frame is held, never the whole answer.
-		f.firstContent = chunk.ContentDelta
+		f.firstContent = clean
 		return true, nil
 	}
-	if appendTextErr := f.answer.AppendText(ctx, chunk.ContentDelta); appendTextErr != nil {
+	if appendTextErr := f.answer.AppendText(ctx, clean); appendTextErr != nil {
 		return false, appendTextErr
 	}
 	return false, nil
@@ -288,10 +319,33 @@ func (f *finalAnswerStreamer) deliver(ctx context.Context, fs FinalAnswerStream)
 	if appendTextErr := fs.AppendText(ctx, f.firstContent); appendTextErr != nil {
 		return appendTextErr
 	}
-	if consumeErr := f.consume(ctx, nil); consumeErr != nil {
-		return consumeErr
+	if !f.dsmlFlushed {
+		if consumeErr := f.consume(ctx, nil); consumeErr != nil {
+			return consumeErr
+		}
+		if tail := f.flushDSML(ctx); tail != "" {
+			f.content.WriteString(tail)
+			if appendTextErr := fs.AppendText(ctx, tail); appendTextErr != nil {
+				return appendTextErr
+			}
+		}
 	}
 	return f.finish(ctx)
+}
+
+func (f *finalAnswerStreamer) flushDSML(ctx context.Context) string {
+	if f.dsmlFlushed {
+		return ""
+	}
+	f.dsmlFlushed = true
+	tail := f.dsmlFilter.Flush()
+	if f.dsmlFilter.strippedBlocks {
+		emitLeakedMarkupEvent(ctx, "final_answer", "dsml_block_stripped", nil)
+	}
+	if f.dsmlFilter.strippedOrphans {
+		emitLeakedMarkupEvent(ctx, "final_answer", "dsml_orphan_closer", nil)
+	}
+	return tail
 }
 
 // drain reads the rest of a response that called a prefix-only tool, so its

@@ -39,15 +39,15 @@ func TestRunRequiresItsInputs(t *testing.T) {
 	t.Parallel()
 
 	model := &scriptedModel{responses: []*loom.ChatResponse{{Content: "ok", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
-	if _, err := react.Run(t.Context(), nil, react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(), SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, EmptyAnswerPrompt: ""}); err == nil ||
+	if _, err := react.Run(t.Context(), nil, react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(), SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, MaxConsecutiveRepeatedCalls: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, EmptyAnswerPrompt: ""}); err == nil ||
 		!strings.Contains(err.Error(), "Writer is required") {
 		t.Fatalf("nil writer error = %v", err)
 	}
-	if _, err := react.Run(t.Context(), nil, react.Config{Tools: loom.NewToolRegistry(), Model: nil, Messages: nil, SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, EmptyAnswerPrompt: ""}); err == nil ||
+	if _, err := react.Run(t.Context(), nil, react.Config{Tools: loom.NewToolRegistry(), Model: nil, Messages: nil, SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, MaxConsecutiveRepeatedCalls: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, EmptyAnswerPrompt: ""}); err == nil ||
 		!strings.Contains(err.Error(), "Model is required") {
 		t.Fatalf("nil model error = %v", err)
 	}
-	if _, err := react.Run(t.Context(), nil, react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: nil, SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, EmptyAnswerPrompt: ""}); err == nil ||
+	if _, err := react.Run(t.Context(), nil, react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: nil, SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, MaxConsecutiveRepeatedCalls: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, EmptyAnswerPrompt: ""}); err == nil ||
 		!strings.Contains(err.Error(), "Tools is required") {
 		t.Fatalf("nil tools error = %v", err)
 	}
@@ -72,13 +72,13 @@ func TestStepPolicyRewritesTheStep(t *testing.T) {
 			plan.ToolChoice = &loom.ToolChoice{Mode: loom.ToolChoiceNone, Name: ""}
 			return nil
 		})},
-		SensitiveFallback:         nil,
-		Reasoning:                 loom.Reasoning{Mode: "", Effort: ""},
-		MaxSteps:                  0,
-		MaxToolRounds:             0,
-		MaxToolCalls:              0,
-		ToolCallLimits:            nil,
-		MaxConsecutiveRefusals:    0,
+		SensitiveFallback:      nil,
+		Reasoning:              loom.Reasoning{Mode: "", Effort: ""},
+		MaxSteps:               0,
+		MaxToolRounds:          0,
+		MaxToolCalls:           0,
+		ToolCallLimits:         nil,
+		MaxConsecutiveRefusals: 0, MaxConsecutiveRepeatedCalls: 0,
 		SoftLandingPrompt:         "",
 		ToolPhaseEndedPrompt:      "",
 		SoftLandingReserve:        0,
@@ -117,13 +117,13 @@ func TestStepPolicyErrorStopsTheLoop(t *testing.T) {
 		StepPolicies: []react.StepPolicy{react.StepPolicyFunc(func(context.Context, react.State, *react.StepPlan) error {
 			return errors.New("policy said no")
 		})},
-		SensitiveFallback:         nil,
-		Reasoning:                 loom.Reasoning{Mode: "", Effort: ""},
-		MaxSteps:                  0,
-		MaxToolRounds:             0,
-		MaxToolCalls:              0,
-		ToolCallLimits:            nil,
-		MaxConsecutiveRefusals:    0,
+		SensitiveFallback:      nil,
+		Reasoning:              loom.Reasoning{Mode: "", Effort: ""},
+		MaxSteps:               0,
+		MaxToolRounds:          0,
+		MaxToolCalls:           0,
+		ToolCallLimits:         nil,
+		MaxConsecutiveRefusals: 0, MaxConsecutiveRepeatedCalls: 0,
 		SoftLandingPrompt:         "",
 		ToolPhaseEndedPrompt:      "",
 		SoftLandingReserve:        0,
@@ -154,13 +154,13 @@ func TestFinishPolicyErrorStopsTheLoop(t *testing.T) {
 		FinishPolicies: []react.FinishPolicy{react.FinishPolicyFunc(func(context.Context, react.State, *loom.ChatResponse) (react.FinishDecision, error) {
 			return react.FinishDecision{}, errors.New("reviewer unavailable")
 		})},
-		SensitiveFallback:         nil,
-		Reasoning:                 loom.Reasoning{Mode: "", Effort: ""},
-		MaxSteps:                  0,
-		MaxToolRounds:             0,
-		MaxToolCalls:              0,
-		ToolCallLimits:            nil,
-		MaxConsecutiveRefusals:    0,
+		SensitiveFallback:      nil,
+		Reasoning:              loom.Reasoning{Mode: "", Effort: ""},
+		MaxSteps:               0,
+		MaxToolRounds:          0,
+		MaxToolCalls:           0,
+		ToolCallLimits:         nil,
+		MaxConsecutiveRefusals: 0, MaxConsecutiveRepeatedCalls: 0,
 		SoftLandingPrompt:         "",
 		ToolPhaseEndedPrompt:      "",
 		SoftLandingReserve:        0,
@@ -209,13 +209,13 @@ func TestAfterToolsPolicyReplacesMessagesAndStops(t *testing.T) {
 				FinalContent: "stopped by policy",
 			}, nil
 		})},
-		SensitiveFallback:         nil,
-		Reasoning:                 loom.Reasoning{Mode: "", Effort: ""},
-		MaxSteps:                  0,
-		MaxToolRounds:             0,
-		MaxToolCalls:              0,
-		ToolCallLimits:            nil,
-		MaxConsecutiveRefusals:    0,
+		SensitiveFallback:      nil,
+		Reasoning:              loom.Reasoning{Mode: "", Effort: ""},
+		MaxSteps:               0,
+		MaxToolRounds:          0,
+		MaxToolCalls:           0,
+		ToolCallLimits:         nil,
+		MaxConsecutiveRefusals: 0, MaxConsecutiveRepeatedCalls: 0,
 		SoftLandingPrompt:         "",
 		ToolPhaseEndedPrompt:      "",
 		SoftLandingReserve:        0,
@@ -263,13 +263,13 @@ func TestAfterToolsPolicyErrorStopsTheLoop(t *testing.T) {
 		AfterToolsPolicies: []react.AfterToolsPolicy{react.AfterToolsPolicyFunc(func(context.Context, loom.Writer, react.State, []loom.ToolExecResult) (react.AfterToolsDecision, error) {
 			return react.AfterToolsDecision{}, errors.New("review failed")
 		})},
-		SensitiveFallback:         nil,
-		Reasoning:                 loom.Reasoning{Mode: "", Effort: ""},
-		MaxSteps:                  0,
-		MaxToolRounds:             0,
-		MaxToolCalls:              0,
-		ToolCallLimits:            nil,
-		MaxConsecutiveRefusals:    0,
+		SensitiveFallback:      nil,
+		Reasoning:              loom.Reasoning{Mode: "", Effort: ""},
+		MaxSteps:               0,
+		MaxToolRounds:          0,
+		MaxToolCalls:           0,
+		ToolCallLimits:         nil,
+		MaxConsecutiveRefusals: 0, MaxConsecutiveRepeatedCalls: 0,
 		SoftLandingPrompt:         "",
 		ToolPhaseEndedPrompt:      "",
 		SoftLandingReserve:        0,
@@ -300,7 +300,7 @@ func TestRunValidatesFinishReason(t *testing.T) {
 		lookup := loom.NewArgsTool(loom.MustArgsContract("lookup"), "Look a term up.",
 			time.Minute,
 			func(context.Context, loom.Args) (string, error) { return `{}`, nil })
-		cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(lookup), SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, EmptyAnswerPrompt: ""}
+		cfg := react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Model: model, Tools: loom.NewToolRegistry(lookup), SensitiveFallback: nil, Reasoning: loom.Reasoning{Mode: "", Effort: ""}, MaxSteps: 0, MaxToolRounds: 0, MaxToolCalls: 0, ToolCallLimits: nil, MaxConsecutiveRefusals: 0, MaxConsecutiveRepeatedCalls: 0, SoftLandingPrompt: "", ToolPhaseEndedPrompt: "", SoftLandingReserve: 0, DeadlineSoftLandingPrompt: "", Purpose: "", CallModel: nil, PrepareModelCallContext: nil, ReserveTools: nil, ExecuteTools: nil, MaxTokens: nil, StepPolicies: nil, AfterToolsPolicies: nil, FinishPolicies: nil, TransformToolResults: nil, StableToolPrefix: false, PrefixToolCallPrompt: "", MaxPrefixToolCallRetries: 0, EmptyAnswerPrompt: ""}
 		_, err := runTerminalCase(t, cfg, "finish-reason")
 		return err
 	}
@@ -345,15 +345,15 @@ func TestToolCallsBeyondTheTotalBudgetAreRefused(t *testing.T) {
 		{Content: "done", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""},
 	}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
 	result, err := runInTurn(t, react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-		Model:                     model,
-		Tools:                     loom.NewToolRegistry(lookupTool()),
-		MaxToolCalls:              1,
-		SensitiveFallback:         nil,
-		Reasoning:                 loom.Reasoning{Mode: "", Effort: ""},
-		MaxSteps:                  0,
-		MaxToolRounds:             0,
-		ToolCallLimits:            nil,
-		MaxConsecutiveRefusals:    0,
+		Model:                  model,
+		Tools:                  loom.NewToolRegistry(lookupTool()),
+		MaxToolCalls:           1,
+		SensitiveFallback:      nil,
+		Reasoning:              loom.Reasoning{Mode: "", Effort: ""},
+		MaxSteps:               0,
+		MaxToolRounds:          0,
+		ToolCallLimits:         nil,
+		MaxConsecutiveRefusals: 0, MaxConsecutiveRepeatedCalls: 0,
 		SoftLandingPrompt:         "",
 		ToolPhaseEndedPrompt:      "",
 		SoftLandingReserve:        0,
@@ -412,15 +412,15 @@ func TestRejectedToolCallReportsAWriterFailure(t *testing.T) {
 	for _, failing := range []failingWriter{{failToolCall: true, failToolResult: false}, {failToolResult: true, failToolCall: false}} {
 		_, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
 			_, runErr := react.Run(ctx, failing.wrap(w), react.Config{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("test task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-				Model:                     &scriptedModel{responses: []*loom.ChatResponse{response}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil},
-				Tools:                     loom.NewToolRegistry(lookupTool()),
-				MaxToolCalls:              1,
-				SensitiveFallback:         nil,
-				Reasoning:                 loom.Reasoning{Mode: "", Effort: ""},
-				MaxSteps:                  0,
-				MaxToolRounds:             0,
-				ToolCallLimits:            nil,
-				MaxConsecutiveRefusals:    0,
+				Model:                  &scriptedModel{responses: []*loom.ChatResponse{response}, name: "", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil},
+				Tools:                  loom.NewToolRegistry(lookupTool()),
+				MaxToolCalls:           1,
+				SensitiveFallback:      nil,
+				Reasoning:              loom.Reasoning{Mode: "", Effort: ""},
+				MaxSteps:               0,
+				MaxToolRounds:          0,
+				ToolCallLimits:         nil,
+				MaxConsecutiveRefusals: 0, MaxConsecutiveRepeatedCalls: 0,
 				SoftLandingPrompt:         "",
 				ToolPhaseEndedPrompt:      "",
 				SoftLandingReserve:        0,
