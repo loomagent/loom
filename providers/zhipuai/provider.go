@@ -331,7 +331,7 @@ func finishError(reason string) error {
 	case "network_error":
 		return errors.New("loom/zhipuai: inference network_error")
 	case codeModelContextWindowExceeded:
-		return &APIError{Code: reason, Message: "model context window exceeded", StatusCode: 0, RequestID: "", Header: nil, Cause: nil}
+		return loom.WrapContextWindowExceeded(&APIError{Code: reason, Message: "model context window exceeded", StatusCode: 0, RequestID: "", Header: nil, Cause: nil}, 0)
 	default:
 		return &APIError{Code: "invalid_finish_reason", Message: fmt.Sprintf("unexpected finish_reason %q", reason), StatusCode: 0, RequestID: "", Header: nil, Cause: nil}
 	}

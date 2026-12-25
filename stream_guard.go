@@ -115,8 +115,9 @@ func (g *runawayToolArgsGuard) checkDelta(index int, argsDelta string) error {
 	deltaRunes := []rune(argsDelta)
 	st.seenRunes += len(deltaRunes)
 	st.tailRunes = append(st.tailRunes, deltaRunes...)
-	if len(st.tailRunes) > runawayArgWindow {
-		st.tailRunes = append([]rune(nil), st.tailRunes[len(st.tailRunes)-runawayArgWindow:]...)
+	if len(st.tailRunes) >= 2*runawayArgWindow {
+		n := copy(st.tailRunes, st.tailRunes[len(st.tailRunes)-runawayArgWindow:])
+		st.tailRunes = st.tailRunes[:n]
 	}
 	if st.seenRunes < runawayArgWindow || st.seenRunes-st.lastCheckedAt < runawayArgCheckEvery {
 		return nil

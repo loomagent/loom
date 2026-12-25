@@ -19,13 +19,14 @@ const (
 )
 
 var (
-	identBacktickRe = regexp.MustCompile("`([^`\n]+)`")
-	identURIRe      = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^ \t\r\n\f\v` + "`" + `'"<>)\]}）」]+`)
-	identURITailRe  = regexp.MustCompile(`[.,;:。，；：!?！？]+$`)
-	identHexRe      = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
-	identDigitRe    = regexp.MustCompile(`[0-9]`)
-	identNumRe      = regexp.MustCompile(`[0-9]{3,}`)
-	identNameRe     = regexp.MustCompile(`^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+$`)
+	identBacktickRe  = regexp.MustCompile("`([^`\n]+)`")
+	identURIRe       = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,15}://[A-Za-z0-9\-._~:/?#\[\]@!$&'*+,;=%]+`)
+	identURITailRe   = regexp.MustCompile(`[.,;:!?)'"\]]+$`)
+	identCodeTokenRe = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,15}_[A-Z0-9_]{2,40}\b`)
+	identHexRe       = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	identDigitRe     = regexp.MustCompile(`[0-9]`)
+	identNumRe       = regexp.MustCompile(`[0-9]{3,}`)
+	identNameRe      = regexp.MustCompile(`^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+$`)
 )
 
 // Identifier is a critical handle and the bounded line where it was last
@@ -54,12 +55,17 @@ func lineHandleValues(line string) []string {
 	for _, m := range identURIRe.FindAllString(line, -1) {
 		values = append(values, identURITailRe.ReplaceAllString(m, ""))
 	}
+	values = append(values, identCodeTokenRe.FindAllString(line, -1)...)
 	return values
 }
 
 func truncateIdentifierLine(line string) string {
-	if rs := []rune(line); len(rs) > maxIdentifierLineRunes {
-		return string(rs[:maxIdentifierLineRunes-1]) + "…"
+	count := 0
+	for offset := range line {
+		if count == maxIdentifierLineRunes-1 {
+			return line[:offset] + "…"
+		}
+		count++
 	}
 	return line
 }

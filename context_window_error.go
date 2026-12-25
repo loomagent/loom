@@ -81,10 +81,51 @@ var contextWindowLimitPatterns = []*regexp.Regexp{ //nolint:gochecknoglobals // 
 	// "context_length_exceeded ... limit of 200000 tokens" / "exceeds the limit of 131072"
 	regexp.MustCompile(`(?i)(?:context\s+(?:length|window)|input\s+length|token\s+limit)[^.\n]{0,60}?(?:limit|max(?:imum)?)\s*(?:is|of|:)?\s*(\d[\d,]*)\s*tokens?`),
 	// "prompt is too long: 210000 tokens > 200000 maximum"
-	regexp.MustCompile(`(?i)>\s*(\d[\d,]*)\s*(?:maximum|max)\b`),
-	// Chinese official messages: "最大上下文长度为 131072" / "上下文长度上限 128000" / "不能超过 131072 tokens"
+	regexp.MustCompile(`(?i)(?:prompt|input|context|messages?)[^.\n]{0,40}>\s*(\d[\d,]*)\s*(?:maximum|max)\b`),
+	// Chinese official messages: "最大上下文长度为 131072" / "上下文长度上限 128000"
 	regexp.MustCompile(`(?:最大上下文长度|上下文长度上限|上下文窗口上限|最大输入长度)(?:为|是|:|：)?\s*(\d[\d,]*)`),
-	regexp.MustCompile(`(?:不超过|不能超过|超出上限)\s*(\d[\d,]*)\s*tokens?`),
+	// Anchored Chinese limit: "输入长度不能超过 131072 tokens" / "上下文不能超过 128000 tokens"
+	regexp.MustCompile(`(?i)(?:上下文|输入|prompt)[^.\n。]{0,20}?(?:不超过|不能超过|超出上限)\s*(\d[\d,]*)\s*tokens?`),
+}
+
+// IsContextWindowErrorMessage reports whether an upstream 400/413 error message
+// explicitly describes a context-window or input-token-length overflow (and not
+// an unrelated output max_tokens parameter range error).
+func IsContextWindowErrorMessage(message string) bool {
+	if strings.TrimSpace(message) == "" {
+		return false
+	}
+	lower := strings.ToLower(message)
+	for _, needle := range []string{
+		"context_length_exceeded",
+		"context length exceeded",
+		"maximum context length",
+		"maximum context window",
+		"context window exceeded",
+		"context_window_exceeded",
+		"model_context_window_exceeded",
+		"prompt is too long",
+		"input is too long",
+		"request input length",
+		"exceeds the model's maximum context",
+		"exceeds the maximum context",
+		"exceed max message tokens",
+		"exceeds max message tokens",
+		"exceed max input tokens",
+		"exceeds max input tokens",
+		"reduce the length of the messages",
+		"最大上下文长度",
+		"上下文长度上限",
+		"上下文窗口上限",
+		"上下文超长",
+		"prompt 过长",
+		"prompt过长",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseContextWindowLimit extracts an explicitly stated token window ceiling

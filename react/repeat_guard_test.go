@@ -183,4 +183,58 @@ func TestRepeatCallGuardSoftLandsBufferedRunAndResetsOnDifferentOutput(t *testin
 			t.Fatalf("res=%+v n=%d", res, n)
 		}
 	})
+
+	t.Run("set_effective_request_messages_applies_to_no_tool_finish", func(t *testing.T) {
+		t.Parallel()
+		compacted := []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("compacted history")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}
+		model := &scriptedModel{
+			responses:    []*loom.ChatResponse{{Content: "draft answer", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}},
+			name:         "test/rebase",
+			capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false},
+			errs:         nil,
+			requests:     nil,
+		}
+		cfg := react.Config{
+			Messages:                    []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("huge original history")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Model:                       model,
+			Tools:                       loom.NewToolRegistry(),
+			SensitiveFallback:           nil,
+			Reasoning:                   loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+			MaxSteps:                    0,
+			MaxToolRounds:               0,
+			MaxToolCalls:                0,
+			ToolCallLimits:              nil,
+			MaxConsecutiveRefusals:      0,
+			MaxConsecutiveRepeatedCalls: -1,
+			SoftLandingPrompt:           "",
+			ToolPhaseEndedPrompt:        "",
+			SoftLandingReserve:          0,
+			DeadlineSoftLandingPrompt:   "",
+			Purpose:                     "rebase-finish",
+			CallModel: func(ctx context.Context, w loom.Writer, _ react.State, purpose string, m loom.ChatModel, req loom.ChatRequest) (*loom.ChatResponse, error) {
+				react.SetEffectiveRequestMessages(ctx, compacted)
+				req.Messages = compacted
+				return loom.StreamLLMToStep(ctx, w, purpose, m, req)
+			},
+			PrepareModelCallContext:  nil,
+			ReserveTools:             nil,
+			ExecuteTools:             nil,
+			MaxTokens:                nil,
+			StepPolicies:             nil,
+			AfterToolsPolicies:       nil,
+			FinishPolicies:           nil,
+			TransformToolResults:     nil,
+			StableToolPrefix:         false,
+			PrefixToolCallPrompt:     "",
+			MaxPrefixToolCallRetries: 0,
+			EmptyAnswerPrompt:        "",
+		}
+		res, err := runTerminalCase(t, cfg, "rebase-no-tool-finish")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res == nil || len(res.Messages) < 1 || loom.TextOf(res.Messages[0].Parts) != "compacted history" {
+			t.Fatalf("Result.Messages did not rebase onto compacted history: %+v", res)
+		}
+	})
 }

@@ -43,6 +43,9 @@ func normalizeError(err error) error {
 	case "ContextLengthExceeded", "ModelContextWindowExceeded", "InputTooLong", "InputTextTooLong":
 		return loom.WrapContextWindowExceeded(err, loom.ParseContextWindowLimit(e.Message))
 	case "InvalidParameter", "InvalidParameterValue", "InvalidRequest", "":
+		if hasSuffix && (suffix == "TotalTokens" || suffix == "ContextLengthExceeded" || suffix == "InputTooLong") {
+			return loom.WrapContextWindowExceeded(err, loom.ParseContextWindowLimit(e.Message))
+		}
 		if openaicompat.IsContextWindowMessage(e.Message) {
 			return loom.WrapContextWindowExceeded(err, loom.ParseContextWindowLimit(e.Message))
 		}

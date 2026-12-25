@@ -11,9 +11,10 @@ func TestExtractIdentifiersAndFormatBlock(t *testing.T) {
 	t.Parallel()
 
 	text := strings.Join([]string{
-		"Source citation wolo://src/3#12 confirmed revenue growth.",
-		"See https://docs.example.com/v2/spec.html, and file `pkg/agent/loomexec/react_host.go`.",
-		"Error code `ERR_42901` in commit `9f2e1c4a`.",
+		"根据 wolo://src/3#12，该公司营收增长。",
+		"见 https://docs.example.com/v2/spec.html（官网），文件 `pkg/agent/loomexec/react_host.go`。",
+		"原始报错 ERR_42901 in commit `9f2e1c4a`.",
+		`JSON 字段 "url":"https://example.org/a\n下一段"`,
 		"Plain word `hello` is not a handle.",
 		"Updated mention of wolo://src/3#12 with final verified figure.",
 	}, "\n")
@@ -23,8 +24,9 @@ func TestExtractIdentifiersAndFormatBlock(t *testing.T) {
 		"wolo://src/3#12",
 		"pkg/agent/loomexec/react_host.go",
 		"https://docs.example.com/v2/spec.html",
-		"ERR_42901",
 		"9f2e1c4a",
+		"ERR_42901",
+		"https://example.org/a",
 	}
 	if len(ids) != len(wantValues) {
 		t.Fatalf("got %d identifiers (%+v), want %d", len(ids), ids, len(wantValues))

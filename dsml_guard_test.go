@@ -284,4 +284,86 @@ func TestDSMLUnaryIgnoresUndeclaredToolAndContainsObserverPanic(t *testing.T) {
 	if len(resp.ToolCalls) != 0 {
 		t.Fatalf("undeclared tool must not be recovered: %+v", resp.ToolCalls)
 	}
+	// Undeclared block must stay intact (its own closing tags must NOT be stripped),
+	// while the trailing orphan closer outside the block is stripped.
+	if !strings.Contains(resp.Content, "</｜DSML｜ calls>") {
+		t.Fatalf("undeclared block closers were corrupted: %q", resp.Content)
+	}
+	if strings.Contains(resp.Content, "</｜｜DSML｜｜ calls>") {
+		t.Fatalf("trailing orphan closer should have been stripped: %q", resp.Content)
+	}
+}
+
+func TestDSMLUnaryStripsWhenNoToolsAndGeneratesUniqueIDsAcrossBlocks(t *testing.T) {
+	t.Parallel()
+
+	block := "<｜DSML｜ calls><｜DSML｜ invoke name=\"web_search\"><｜DSML｜ parameter name=\"query\" string=\"true\">\n\nkeep-leading-newline\n</｜DSML｜ parameter></｜DSML｜ invoke></｜DSML｜ calls>"
+
+	t.Run("no_declared_tools_strips_full_block", func(t *testing.T) {
+		t.Parallel()
+		model := &staticUnaryModel{resp: &loom.ChatResponse{
+			Content:          "正文结果\n" + block,
+			ReasoningContent: "",
+			ReasoningDetails: nil,
+			ToolCalls:        nil,
+			FinishReason:     loom.FinishReasonStop,
+			Usage:            loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
+			Model:            "deepseek/v4",
+		}}
+		resp, err := loom.CallModel(t.Context(), "unary-notools", model, loom.ChatRequest{
+			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if resp.Content != "正文结果" || len(resp.ToolCalls) != 0 {
+			t.Fatalf("got content=%q calls=%+v, want clean prose with no tool calls", resp.Content, resp.ToolCalls)
+		}
+	})
+
+	t.Run("multiple_blocks_get_unique_ids_and_exact_newline_strip", func(t *testing.T) {
+		t.Parallel()
+		model := &staticUnaryModel{resp: &loom.ChatResponse{
+			Content:          block + "\n" + block,
+			ReasoningContent: "",
+			ReasoningDetails: nil,
+			ToolCalls:        nil,
+			FinishReason:     loom.FinishReasonStop,
+			Usage:            loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0},
+			Model:            "deepseek/v4",
+		}}
+		resp, err := loom.CallModel(t.Context(), "unary-multi", model, loom.ChatRequest{
+			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Tools:            []loom.ToolInfo{{Name: "web_search", Description: "search", Parameters: nil, Billable: false, EndsToolPhase: false}},
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(resp.ToolCalls) != 2 {
+			t.Fatalf("ToolCalls = %+v, want 2", resp.ToolCalls)
+		}
+		if resp.ToolCalls[0].ID == resp.ToolCalls[1].ID {
+			t.Fatalf("colliding call IDs: %q", resp.ToolCalls[0].ID)
+		}
+		if resp.ToolCalls[0].Arguments != `{"query":"\nkeep-leading-newline"}` {
+			t.Fatalf("Arguments = %s, want preserved inner leading newline", resp.ToolCalls[0].Arguments)
+		}
+	})
 }

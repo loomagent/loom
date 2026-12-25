@@ -278,7 +278,7 @@ func finalizeLLMSpan(span trace.Span, resp *ChatResponse, captureContent bool, e
 		if errors.Is(err, ErrReasoningLoop) {
 			span.SetAttributes(attribute.String(attrLoomGuardTriggered, "reasoning_loop"))
 		} else if errors.Is(err, ErrRunawayToolArguments) {
-			span.SetAttributes(attribute.String(attrLoomGuardTriggered, "runaway_tool_args"))
+			span.SetAttributes(attribute.String(attrLoomGuardTriggered, "runaway_tool_arguments"))
 		}
 		recordSpanOutcome(span, err)
 		span.End()

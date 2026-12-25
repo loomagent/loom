@@ -45,6 +45,7 @@ type leakedMarkupObserverHolder struct{ observer LeakedMarkupObserver }
 type leakedMarkupObserverKey struct{}
 
 var defaultLeakedMarkupObserver atomic.Pointer[leakedMarkupObserverHolder] //nolint:gochecknoglobals // mirrors SetTextIntegrityObserver
+var dsmlFallbackCallSeq atomic.Uint64                                      //nolint:gochecknoglobals // unique IDs for unary DSML tool-call recovery
 
 // SetLeakedMarkupObserver installs the process-wide diagnostic observer; nil disables it.
 func SetLeakedMarkupObserver(observer LeakedMarkupObserver) {
@@ -288,8 +289,51 @@ func findDSMLHoldStart(s string) int {
 	return -1
 }
 
+type dsmlSanitizeResult struct {
+	content         string
+	recovered       []ToolCall
+	recoveredNames  []string
+	strippedBlocks  bool
+	strippedOrphans bool
+}
+
+func scanStepDSML(content string, known map[string]struct{}, nextCallID func() string) dsmlSanitizeResult {
+	var (
+		out strings.Builder
+		res dsmlSanitizeResult
+	)
+	stripOrphans := func(seg string) string {
+		if dsmlOrphanCloserRE.MatchString(seg) {
+			res.strippedOrphans = true
+			return dsmlOrphanCloserRE.ReplaceAllString(seg, "")
+		}
+		return seg
+	}
+	pos := 0
+	for _, loc := range dsmlCallsBlockRE.FindAllStringIndex(content, -1) {
+		out.WriteString(stripOrphans(content[pos:loc[0]]))
+		block := content[loc[0]:loc[1]]
+		if len(known) == 0 {
+			res.strippedBlocks = true
+		} else if calls, ok := parseDSMLBlockCalls(block, known, nextCallID); ok && len(calls) > 0 {
+			for _, c := range calls {
+				res.recovered = append(res.recovered, c)
+				res.recoveredNames = append(res.recoveredNames, c.Name)
+			}
+		} else {
+			out.WriteString(block)
+		}
+		pos = loc[1]
+	}
+	out.WriteString(stripOrphans(content[pos:]))
+	res.content = out.String()
+	return res
+}
+
 // sanitizeStepDSML cleans orphan DSML closers and (when declaredTools is non-empty)
 // recovers complete DSML tool-call blocks referencing declared tools into ToolCalls.
+// Undeclared blocks kept as prose quotes are protected from orphan-closer stripping,
+// and when declaredTools is empty complete DSML blocks are stripped cleanly.
 func sanitizeStepDSML(ctx context.Context, phase string, resp *ChatResponse, declaredTools []ToolInfo, nextCallID func() string) {
 	if resp == nil || resp.Content == "" || !strings.Contains(resp.Content, "DSML") {
 		return
@@ -298,35 +342,21 @@ func sanitizeStepDSML(ctx context.Context, phase string, resp *ChatResponse, dec
 	for _, t := range declaredTools {
 		known[t.Name] = struct{}{}
 	}
-
-	// 1. Recover complete DSML blocks referencing declared tools.
-	if len(known) > 0 {
-		var recovered []ToolCall
-		var recoveredNames []string
-		cleaned := dsmlCallsBlockRE.ReplaceAllStringFunc(resp.Content, func(block string) string {
-			calls, ok := parseDSMLBlockCalls(block, known, nextCallID)
-			if !ok || len(calls) == 0 {
-				return block
-			}
-			for _, c := range calls {
-				recovered = append(recovered, c)
-				recoveredNames = append(recoveredNames, c.Name)
-			}
-			return ""
-		})
-		if len(recovered) > 0 {
-			resp.Content = strings.TrimSpace(cleaned)
-			resp.ToolCalls = append(resp.ToolCalls, recovered...)
-			if resp.FinishReason == "" || resp.FinishReason == FinishReasonStop {
-				resp.FinishReason = FinishReasonToolCalls
-			}
-			emitLeakedMarkupEvent(ctx, phase, "dsml_block_recovered", recoveredNames)
+	res := scanStepDSML(resp.Content, known, nextCallID)
+	if len(res.recovered) > 0 {
+		resp.Content = strings.TrimSpace(res.content)
+		resp.ToolCalls = append(resp.ToolCalls, res.recovered...)
+		if resp.FinishReason == "" || resp.FinishReason == FinishReasonStop {
+			resp.FinishReason = FinishReasonToolCalls
 		}
+		emitLeakedMarkupEvent(ctx, phase, "dsml_block_recovered", res.recoveredNames)
+	} else if res.strippedBlocks || res.strippedOrphans {
+		resp.Content = strings.TrimSpace(res.content)
 	}
-
-	// 2. Strip any remaining orphan DSML closing tags.
-	if dsmlOrphanCloserRE.MatchString(resp.Content) {
-		resp.Content = dsmlOrphanCloserRE.ReplaceAllString(resp.Content, "")
+	if res.strippedBlocks {
+		emitLeakedMarkupEvent(ctx, phase, "dsml_block_stripped", nil)
+	}
+	if res.strippedOrphans {
 		emitLeakedMarkupEvent(ctx, phase, "dsml_orphan_closer", nil)
 	}
 }
@@ -355,7 +385,7 @@ func parseDSMLBlockCalls(block string, known map[string]struct{}, nextCallID fun
 		if nextCallID != nil {
 			id = nextCallID()
 		} else {
-			id = fmt.Sprintf("dsml_call_%d", len(calls))
+			id = fmt.Sprintf("dsml_call_%d", dsmlFallbackCallSeq.Add(1))
 		}
 		calls = append(calls, ToolCall{ID: id, Name: name, Arguments: argsJSON})
 	}
@@ -363,6 +393,10 @@ func parseDSMLBlockCalls(block string, known map[string]struct{}, nextCallID fun
 }
 
 func parseDSMLInvokeParams(body string) (string, error) {
+	leftover := dsmlParamRE.ReplaceAllString(body, "")
+	if strings.Contains(leftover, "DSML") {
+		return "", fmt.Errorf("malformed DSML parameter block")
+	}
 	params := dsmlParamRE.FindAllStringSubmatch(body, -1)
 	args := make(map[string]any, len(params))
 	for _, p := range params {
@@ -407,11 +441,15 @@ func parseDSMLAttrs(raw string) map[string]string {
 }
 
 func stripOuterSingleNewlines(s string) string {
-	s = strings.TrimPrefix(s, "\r\n")
-	if !strings.HasPrefix(s, "\r\n") {
-		s = strings.TrimPrefix(s, "\n")
+	if trimmed, ok := strings.CutPrefix(s, "\r\n"); ok {
+		s = trimmed
+	} else {
+		s, _ = strings.CutPrefix(s, "\n")
 	}
-	s = strings.TrimSuffix(s, "\r\n")
-	s = strings.TrimSuffix(s, "\n")
+	if trimmed, ok := strings.CutSuffix(s, "\r\n"); ok {
+		s = trimmed
+	} else {
+		s, _ = strings.CutSuffix(s, "\n")
+	}
 	return s
 }

@@ -41,9 +41,14 @@ func TestParseContextWindowLimit(t *testing.T) {
 			want: 128000,
 		},
 		{
-			name: "chinese_cannot_exceed",
+			name: "chinese_cannot_exceed_input",
 			msg:  "输入长度不能超过 65536 tokens",
 			want: 65536,
+		},
+		{
+			name: "unrelated_output_max_tokens_rejected",
+			msg:  "输出不能超过 8192 tokens",
+			want: 0,
 		},
 		{
 			name: "no_numeric_limit",

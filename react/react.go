@@ -47,8 +47,9 @@ type Config struct {
 	MaxConsecutiveRefusals uint64
 	// MaxConsecutiveRepeatedCalls bounds consecutive executed tool calls with
 	// identical tool name, canonicalized arguments, and identical output/error
-	// digest. Zero uses [DefaultMaxConsecutiveRepeatedCalls].
-	MaxConsecutiveRepeatedCalls uint64
+	// digest. Zero uses [DefaultMaxConsecutiveRepeatedCalls]; negative disables
+	// the guard (for hosts that own custom tool-phase boundaries).
+	MaxConsecutiveRepeatedCalls int
 	// SoftLandingPrompt is appended as a system message before the final call.
 	SoftLandingPrompt string
 	// ToolPhaseEndedPrompt is appended as a system message once the tool phase has ended, so the
@@ -555,7 +556,11 @@ func (r *runner) boundaryPrompt(ctx context.Context, step uint64, plan *StepPlan
 		// The tool phase is over: every later request carries no tools, so its content is
 		// the answer by construction, and the phase cannot be reopened.
 		closeToolPhase(plan)
-		finalPrompt = r.toolPhaseEndedPrompt()
+		if r.finalizationReason == reasonRepeatedToolCalls || r.finalizationReason == reasonToolBudget {
+			finalPrompt = r.softLandingPrompt(false)
+		} else {
+			finalPrompt = r.toolPhaseEndedPrompt()
+		}
 	case loopLimitReached || deadlineNear:
 		r.finalizationReason = "step_limit"
 		if deadlineNear {
@@ -631,6 +636,8 @@ func (r *runner) callModel(ctx context.Context, step uint64, state State, plan *
 	if err != nil {
 		return nil, err
 	}
+	slot := &effectiveMessagesSlot{messages: nil, set: false}
+	callCtx = context.WithValue(callCtx, effectiveMessagesKey{}, slot)
 	retries := r.cfg.MaxPrefixToolCallRetries
 	if retries == 0 {
 		retries = defaultMaxPrefixToolCallRetries
@@ -640,6 +647,10 @@ func (r *runner) callModel(ctx context.Context, step uint64, state State, plan *
 	for {
 		r.lastRequestTools = request.Tools
 		response, callErr := r.callOnce(callCtx, state, stepPurpose, plan.IsFinalStep, request)
+		if slot.set {
+			request.Messages = slot.messages
+			slot.set = false
+		}
 		if !askedAgainForEmptyAnswer && r.askAgainForEmptyAnswer(plan, callErr, response, &request) {
 			askedAgainForEmptyAnswer = true
 			continue
@@ -711,6 +722,29 @@ func (r *runner) emptyAnswerPrompt() string {
 		return prompt
 	}
 	return defaultEmptyAnswerPrompt
+}
+
+type effectiveMessagesKey struct{}
+
+type effectiveMessagesSlot struct {
+	messages []loom.Message
+	set      bool
+}
+
+// SetEffectiveRequestMessages lets a [Config.CallModel] hook (such as P3
+// context-window overflow recovery) report the compacted message slice that
+// actually succeeded for the current model call. When set, the runner rebases
+// the current step's plan.Messages onto it before handleFinish, handleToolCalls,
+// or finalResult runs, so both tool-calling and no-tool finish paths retain the
+// compacted history.
+func SetEffectiveRequestMessages(ctx context.Context, messages []loom.Message) {
+	if ctx == nil {
+		return
+	}
+	if slot, ok := ctx.Value(effectiveMessagesKey{}).(*effectiveMessagesSlot); ok && slot != nil {
+		slot.messages = append([]loom.Message(nil), messages...)
+		slot.set = true
+	}
 }
 
 func (r *runner) callOnce(ctx context.Context, state State, stepPurpose string, isFinalStep bool, request loom.ChatRequest) (*loom.ChatResponse, error) {

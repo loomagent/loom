@@ -5,7 +5,7 @@ package react
 
 import (
 	"crypto/sha256"
-	jsonv2 "encoding/json/v2"
+	"encoding/json/jsontext"
 	"fmt"
 	"strings"
 
@@ -16,19 +16,19 @@ import (
 // identical executed tool calls (same tool name, canonicalized arguments, and
 // identical result/error digest) before the loop guard ends the tool phase and
 // soft-lands the run.
-const DefaultMaxConsecutiveRepeatedCalls uint64 = 8
+const DefaultMaxConsecutiveRepeatedCalls = 8
 
 // reasonRepeatedToolCalls is the FinalizationReason when the repeat-call guard
 // ends the tool phase so the run soft-lands on its next round.
 const reasonRepeatedToolCalls = "repeated_tool_calls"
 
 type repeatCallGuard struct {
-	limit   uint64
+	limit   int
 	lastSig string
-	streak  uint64
+	streak  int
 }
 
-func newRepeatCallGuard(limit uint64) repeatCallGuard {
+func newRepeatCallGuard(limit int) repeatCallGuard {
 	if limit == 0 {
 		limit = DefaultMaxConsecutiveRepeatedCalls
 	}
@@ -40,6 +40,9 @@ func newRepeatCallGuard(limit uint64) repeatCallGuard {
 }
 
 func (g *repeatCallGuard) observe(results []loom.ToolExecResult, executedPositions []int) bool {
+	if g.limit < 0 {
+		return false
+	}
 	for _, pos := range executedPositions {
 		if pos < 0 || pos >= len(results) {
 			continue
@@ -73,13 +76,9 @@ func canonicalToolArgs(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	var decoded any
-	if err := jsonv2.Unmarshal([]byte(trimmed), &decoded); err != nil {
+	val := jsontext.Value(trimmed)
+	if err := val.Canonicalize(jsontext.CanonicalizeRawInts(false)); err != nil {
 		return trimmed
 	}
-	out, err := jsonv2.Marshal(decoded, jsonv2.Deterministic(true))
-	if err != nil {
-		return trimmed
-	}
-	return string(out)
+	return string(val)
 }

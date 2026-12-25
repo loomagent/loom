@@ -76,6 +76,14 @@ func TestProvidersMapContextWindowExceededWithReportedLimit(t *testing.T) {
 			wantLimit: 0,
 		},
 		{
+			name:      "ark_400_total_tokens_exceed_max_message_tokens",
+			provider:  "ark",
+			status:    400,
+			body:      `{"error":{"code":"InvalidParameter.TotalTokens","message":"Total tokens of image and text exceed max message tokens","type":"BadRequest","request_id":"trace-2b"}}`,
+			wantCW:    true,
+			wantLimit: 0,
+		},
+		{
 			name:      "zhipuai_400_code_1261",
 			provider:  "zhipuai",
 			status:    400,
