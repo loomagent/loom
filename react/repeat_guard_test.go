@@ -2,7 +2,6 @@ package react_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -82,16 +81,17 @@ func TestRepeatCallGuardSoftLandsStreamingRun(t *testing.T) {
 	}
 }
 
-func TestRepeatCallGuardStopsNonStreamingRunAndResetsOnDifferentOutput(t *testing.T) {
+func TestRepeatCallGuardSoftLandsBufferedRunAndResetsOnDifferentOutput(t *testing.T) {
 	t.Parallel()
 
-	t.Run("stops_non_streaming", func(t *testing.T) {
+	t.Run("soft_lands_buffered_run", func(t *testing.T) {
 		t.Parallel()
 		argQ := loom.String("q").Required().Desc("query")
 		lookup := loom.NewArgsTool(loom.MustArgsContract("lookup", argQ), "Look up a fact.", time.Minute,
 			func(context.Context, loom.Args) (string, error) { return `{"same":true}`, nil })
 		call := &loom.ChatResponse{ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: `{"q":"x"}`}}, FinishReason: loom.FinishReasonToolCalls, Content: "", ReasoningContent: "", ReasoningDetails: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}
-		model := &scriptedModel{responses: []*loom.ChatResponse{call, call, call, call}, name: "test/repeat-err", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
+		final := &loom.ChatResponse{Content: "buffered soft landed", FinishReason: loom.FinishReasonStop, ReasoningContent: "", ReasoningDetails: nil, ToolCalls: nil, Usage: loom.Usage{PromptTokens: 0, CompletionTokens: 0, CachedTokens: 0, ReasoningTokens: 0, ReasoningTokensKnown: false, TotalTokens: 0}, Model: ""}
+		model := &scriptedModel{responses: []*loom.ChatResponse{call, call, call, final}, name: "test/repeat-buffered", capabilities: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, errs: nil, requests: nil}
 		cfg := react.Config{
 			Messages:                    []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("find")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
 			Model:                       model,
@@ -108,7 +108,7 @@ func TestRepeatCallGuardStopsNonStreamingRunAndResetsOnDifferentOutput(t *testin
 			ToolPhaseEndedPrompt:        "",
 			SoftLandingReserve:          0,
 			DeadlineSoftLandingPrompt:   "",
-			Purpose:                     "repeat-err",
+			Purpose:                     "repeat-buffered",
 			CallModel:                   nil,
 			PrepareModelCallContext:     nil,
 			ReserveTools:                nil,
@@ -123,10 +123,12 @@ func TestRepeatCallGuardStopsNonStreamingRunAndResetsOnDifferentOutput(t *testin
 			MaxPrefixToolCallRetries:    0,
 			EmptyAnswerPrompt:           "",
 		}
-		_, err := runTerminalCase(t, cfg, "repeat-non-stream")
-		repErr, ok := errors.AsType[*react.RepeatedToolCallsError](err)
-		if !ok || repErr.ToolName != "lookup" || repErr.Count != 3 {
-			t.Fatalf("err = %v, want RepeatedToolCallsError{lookup, 3}", err)
+		res, err := runTerminalCase(t, cfg, "repeat-buffered")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res == nil || res.FinalizationReason != "repeated_tool_calls" || !res.SoftLanded || !res.ToolPhaseEnded || res.FinalContent != "buffered soft landed" {
+			t.Fatalf("res = %+v", res)
 		}
 	})
 

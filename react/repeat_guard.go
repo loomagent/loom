@@ -14,30 +14,18 @@ import (
 
 // DefaultMaxConsecutiveRepeatedCalls is the default limit on consecutive
 // identical executed tool calls (same tool name, canonicalized arguments, and
-// identical result/error digest) before the loop guard triggers.
+// identical result/error digest) before the loop guard ends the tool phase and
+// soft-lands the run.
 const DefaultMaxConsecutiveRepeatedCalls uint64 = 8
 
 // reasonRepeatedToolCalls is the FinalizationReason when the repeat-call guard
-// ends the tool phase for a streaming final answer.
+// ends the tool phase so the run soft-lands on its next round.
 const reasonRepeatedToolCalls = "repeated_tool_calls"
 
-// RepeatedToolCallsError reports that a non-streaming ReAct run stopped after
-// executing the same tool with identical arguments and receiving the same
-// result consecutively without making progress.
-type RepeatedToolCallsError struct {
-	ToolName string
-	Count    uint64
-}
-
-func (e *RepeatedToolCallsError) Error() string {
-	return fmt.Sprintf("react: tool %q repeated %d consecutive times with identical arguments and output", e.ToolName, e.Count)
-}
-
 type repeatCallGuard struct {
-	limit    uint64
-	lastSig  string
-	lastTool string
-	streak   uint64
+	limit   uint64
+	lastSig string
+	streak  uint64
 }
 
 func newRepeatCallGuard(limit uint64) repeatCallGuard {
@@ -45,32 +33,29 @@ func newRepeatCallGuard(limit uint64) repeatCallGuard {
 		limit = DefaultMaxConsecutiveRepeatedCalls
 	}
 	return repeatCallGuard{
-		limit:    limit,
-		lastSig:  "",
-		lastTool: "",
-		streak:   0,
+		limit:   limit,
+		lastSig: "",
+		streak:  0,
 	}
 }
 
-func (g *repeatCallGuard) observe(results []loom.ToolExecResult, executedPositions []int) (bool, string, uint64) {
+func (g *repeatCallGuard) observe(results []loom.ToolExecResult, executedPositions []int) bool {
 	for _, pos := range executedPositions {
 		if pos < 0 || pos >= len(results) {
 			continue
 		}
-		res := results[pos]
-		sig := repeatCallSignature(res)
+		sig := repeatCallSignature(results[pos])
 		if sig == g.lastSig {
 			g.streak++
 		} else {
 			g.lastSig = sig
-			g.lastTool = res.Call.Name
 			g.streak = 1
 		}
 		if g.streak >= g.limit {
-			return true, g.lastTool, g.streak
+			return true
 		}
 	}
-	return false, "", 0
+	return false
 }
 
 func repeatCallSignature(res loom.ToolExecResult) string {

@@ -856,12 +856,8 @@ func (r *runner) handleToolCalls(ctx context.Context, step uint64, state State, 
 	}
 	if len(executedPositions) > 0 {
 		r.refusedInARow = 0
-		if tripped, toolName, count := r.repeatGuard.observe(results, executedPositions); tripped {
-			if r.finalWriter != nil {
-				r.finalizationReason = reasonRepeatedToolCalls
-				return nil, false, nil
-			}
-			return nil, true, fmt.Errorf("%s: step %d: %w", r.purpose, step+1, &RepeatedToolCallsError{ToolName: toolName, Count: count})
+		if r.repeatGuard.observe(results, executedPositions) {
+			r.finalizationReason = reasonRepeatedToolCalls
 		}
 		return nil, false, nil
 	}
