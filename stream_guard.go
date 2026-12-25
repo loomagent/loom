@@ -20,9 +20,13 @@ const (
 	maxSingleToolCallArgBytes = 256 * 1024 // hard safety cap for non-periodic runaway payloads
 )
 
+const reasoningLoopMaxCandidates = 8
+
 // isReasoningLooping reports whether s ends in one passage repeated verbatim:
 // at least reasoningLoopMinRepeats consecutive copies covering at least
-// reasoningLoopMinSpan bytes.
+// reasoningLoopMinSpan bytes. It checks up to reasoningLoopMaxCandidates
+// backward needle occurrences so a repeated 200-byte clause inside a longer
+// period cannot mask the outer loop.
 func isReasoningLooping(s string) bool {
 	if len(s) > reasoningLoopWindow {
 		s = s[len(s)-reasoningLoopWindow:]
@@ -32,20 +36,33 @@ func isReasoningLooping(s string) bool {
 		return false
 	}
 	needle := s[n-reasoningLoopNeedle:]
-	i := strings.LastIndex(s[:n-1], needle)
-	if i < 0 {
-		return false
+	maxPeriod := n / reasoningLoopMinRepeats
+	searchEnd := n - 1
+	for range reasoningLoopMaxCandidates {
+		if searchEnd < reasoningLoopNeedle {
+			return false
+		}
+		i := strings.LastIndex(s[:searchEnd], needle)
+		if i < 0 {
+			return false
+		}
+		period := n - reasoningLoopNeedle - i
+		if period > maxPeriod {
+			return false
+		}
+		if period > 0 {
+			j := n - period - 1
+			for j >= 0 && s[j] == s[j+period] {
+				j--
+			}
+			span := n - (j + 1)
+			if span >= reasoningLoopMinSpan && span >= reasoningLoopMinRepeats*period {
+				return true
+			}
+		}
+		searchEnd = i + reasoningLoopNeedle - 1
 	}
-	period := n - reasoningLoopNeedle - i
-	if period <= 0 {
-		return false
-	}
-	j := n - period - 1
-	for j >= 0 && s[j] == s[j+period] {
-		j--
-	}
-	span := n - (j + 1)
-	return span >= reasoningLoopMinSpan && span >= reasoningLoopMinRepeats*period
+	return false
 }
 
 // isRunawayRepeatingRunes reports whether the trailing runawayArgWindow runes

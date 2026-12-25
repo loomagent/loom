@@ -106,9 +106,16 @@ var (
 
 	// Detects any DSML closing tag for calls/function_calls.
 	dsmlCallsCloseRE = regexp.MustCompile(`[<＜]\s*/\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls\s*[>＞]`)
+
+	// Detects an invoke opener inside a buffered DSML calls block.
+	dsmlInvokeOpenRE = regexp.MustCompile(`[<＜]\s*[|｜]+\s*DSML\s*[|｜]+\s*invoke\b`)
 )
 
-const dsmlMaxHoldBytes = 80
+const (
+	dsmlMaxHoldBytes      = 80
+	dsmlBlockConfirmBytes = 256
+	dsmlMaxBlockBytes     = 16 * 1024
+)
 
 func skipASCIIWS(rs []rune, i int) int {
 	for i < len(rs) && (rs[i] == ' ' || rs[i] == '\t' || rs[i] == '\n' || rs[i] == '\r') {
@@ -183,6 +190,9 @@ type dsmlFinalStreamFilter struct {
 	hold            string
 	inBlock         bool
 	blockBuf        strings.Builder
+	blockLeadingWS  string
+	blockOpenLen    int
+	blockConfirmed  bool
 	strippedOrphans bool
 	strippedBlocks  bool
 }
@@ -193,39 +203,72 @@ func (f *dsmlFinalStreamFilter) Feed(chunk string) string {
 	}
 	if f.inBlock {
 		f.blockBuf.WriteString(chunk)
-		return f.drainBlock(false)
+		return f.drainBlock(false, len(chunk))
 	}
 	return f.process(f.hold+chunk, false)
 }
 
 func (f *dsmlFinalStreamFilter) Flush() string {
 	if f.inBlock {
-		return f.drainBlock(true)
+		return f.drainBlock(true, 0)
 	}
 	out := f.process(f.hold, true)
 	f.hold = ""
 	return out
 }
 
-func (f *dsmlFinalStreamFilter) drainBlock(final bool) string {
+func (f *dsmlFinalStreamFilter) resetBlock() {
+	f.inBlock = false
+	f.blockBuf.Reset()
+	f.blockLeadingWS = ""
+	f.blockOpenLen = 0
+	f.blockConfirmed = false
+}
+
+func (f *dsmlFinalStreamFilter) drainBlock(final bool, addedBytes int) string {
 	buf := f.blockBuf.String()
-	loc := dsmlCallsCloseRE.FindStringIndex(buf)
-	if loc != nil {
-		f.inBlock = false
+	scanFrom := 0
+	if addedBytes > 0 {
+		scanFrom = max(0, len(buf)-addedBytes-dsmlMaxHoldBytes)
+	}
+	if rel := dsmlCallsCloseRE.FindStringIndex(buf[scanFrom:]); rel != nil {
+		rest := buf[scanFrom+rel[1]:]
 		f.strippedBlocks = true
-		rest := buf[loc[1]:]
-		f.blockBuf.Reset()
+		f.resetBlock()
 		return f.process(rest, final)
 	}
+	if !f.blockConfirmed {
+		afterOpener := buf[f.blockOpenLen:]
+		if dsmlInvokeOpenRE.MatchString(afterOpener) {
+			f.blockConfirmed = true
+		} else if len(afterOpener) > dsmlBlockConfirmBytes {
+			// Ordinary prose mentioning an unclosed opener (e.g. explaining DSML syntax).
+			prose := f.blockLeadingWS + buf
+			f.resetBlock()
+			return prose
+		}
+	}
 	if !final {
+		if f.blockConfirmed && len(buf) > dsmlMaxBlockBytes {
+			// Keep memory bounded while continuing to watch for the closing tag.
+			tail := buf[len(buf)-dsmlMaxHoldBytes:]
+			f.blockBuf.Reset()
+			f.blockBuf.WriteString(tail)
+			f.blockOpenLen = 0
+		}
 		return ""
 	}
-	// Stream ended inside an unclosed DSML calls block: drop the leaked markup
-	// rather than flushing partial XML into the final answer.
-	f.inBlock = false
-	f.strippedBlocks = true
-	f.blockBuf.Reset()
-	return ""
+	// Stream ended inside an unclosed block: drop only if it actually began a
+	// DSML invoke structure or had nothing but whitespace after the opener;
+	// otherwise flush prose verbatim so user-facing answers are never swallowed.
+	if f.blockConfirmed || strings.TrimSpace(buf[f.blockOpenLen:]) == "" {
+		f.strippedBlocks = true
+		f.resetBlock()
+		return ""
+	}
+	prose := f.blockLeadingWS + buf
+	f.resetBlock()
+	return prose
 }
 
 func (f *dsmlFinalStreamFilter) process(s string, final bool) string {
@@ -237,13 +280,23 @@ func (f *dsmlFinalStreamFilter) process(s string, final bool) string {
 		closeLoc := dsmlOrphanCloserRE.FindStringIndex(s)
 
 		if openLoc != nil && (closeLoc == nil || openLoc[0] <= closeLoc[0]) {
-			// Emit everything strictly before the opener (trim trailing whitespace before block).
-			before := strings.TrimRight(s[:openLoc[0]], " \t\r\n")
-			out.WriteString(before)
+			// Inline code quoting `<｜DSML｜ calls>` is prose, never a leaked tool block.
+			if openLoc[0] > 0 && s[openLoc[0]-1] == '`' {
+				out.WriteString(s[:openLoc[1]])
+				s = s[openLoc[1]:]
+				continue
+			}
+			before := s[:openLoc[0]]
+			trimmed := strings.TrimRight(before, " \t\r\n")
+			out.WriteString(trimmed)
 			f.inBlock = true
 			f.blockBuf.Reset()
-			f.blockBuf.WriteString(s[openLoc[0]:])
-			out.WriteString(f.drainBlock(final))
+			f.blockLeadingWS = before[len(trimmed):]
+			f.blockOpenLen = openLoc[1] - openLoc[0]
+			f.blockConfirmed = false
+			blockSlice := s[openLoc[0]:]
+			f.blockBuf.WriteString(blockSlice)
+			out.WriteString(f.drainBlock(final, len(blockSlice)))
 			return out.String()
 		}
 		if closeLoc != nil {

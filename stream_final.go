@@ -74,7 +74,7 @@ func StreamLLMToFinalAnswer(ctx context.Context, w TurnWriter, purpose string, m
 		toolCalled:     false,
 		reasoningGuard: reasoningLoopGuard{lastCheckedLen: 0},
 		argsGuard:      runawayToolArgsGuard{byIndex: nil},
-		dsmlFilter:     dsmlFinalStreamFilter{hold: "", inBlock: false, blockBuf: strings.Builder{}, strippedOrphans: false, strippedBlocks: false},
+		dsmlFilter:     dsmlFinalStreamFilter{hold: "", inBlock: false, blockBuf: strings.Builder{}, blockLeadingWS: "", blockOpenLen: 0, blockConfirmed: false, strippedOrphans: false, strippedBlocks: false},
 		dsmlFlushed:    false,
 	}
 	// Settle usage before the final answer commits. The deferred call also covers

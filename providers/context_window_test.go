@@ -108,6 +108,22 @@ func TestProvidersMapContextWindowExceededWithReportedLimit(t *testing.T) {
 			wantLimit: 262144,
 		},
 		{
+			name:      "openrouter_400_provider_returned_error_with_metadata_raw",
+			provider:  "openrouter",
+			status:    400,
+			body:      `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":"This endpoint's maximum context length is 262144 tokens."}}}`,
+			wantCW:    true,
+			wantLimit: 262144,
+		},
+		{
+			name:      "openrouter_413_without_body_code",
+			provider:  "openrouter",
+			status:    413,
+			body:      `{"error":{"message":"This endpoint's maximum context length is 1000000 tokens."}}`,
+			wantCW:    true,
+			wantLimit: 1000000,
+		},
+		{
 			name:      "openrouter_400_unrelated",
 			provider:  "openrouter",
 			status:    400,

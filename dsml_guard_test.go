@@ -193,6 +193,39 @@ func TestDSMLFinalAnswerStripsFullBlockAndPreservesNormalAngleBrackets(t *testin
 			t.Fatalf("resp.Content = %q, want %q", resp.Content, "value <")
 		}
 	})
+
+	t.Run("unclosed_prose_mention_of_dsml_opener_is_never_swallowed", func(t *testing.T) {
+		t.Parallel()
+		want := "日志中的 `<｜DSML｜ calls>` 和裸写 <｜DSML｜ calls> 都是 DeepSeek 的内部标记，后面的详细说明绝不能被吞掉：" + strings.Repeat("正常解释正文。", 60)
+		frames := []*loom.Chunk{
+			{ContentDelta: want[:40], ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: "deepseek/v4"},
+			{ContentDelta: want[40:], ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: loom.FinishReasonStop, Usage: nil, Model: "deepseek/v4"},
+		}
+		model := &finalStreamModel{frames: frames, err: nil, streamErr: nil, beforeRecv: nil, caps: loom.ModelCapabilities{StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}}
+		var resp *loom.ChatResponse
+		_, err := loom.Run(t.Context(), func(runCtx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+			var finalErr error
+			resp, finalErr = loom.StreamLLMToFinalAnswer(runCtx, w, "final", model, loom.ChatRequest{
+				Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("explain dsml")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+				Tools:            nil,
+				ToolChoice:       nil,
+				Temperature:      nil,
+				TopP:             nil,
+				MaxTokens:        nil,
+				Stop:             nil,
+				ResponseFormat:   "",
+				StructuredOutput: nil,
+				Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+			})
+			return finalErr
+		}, loom.RunOptions{ConversationID: "dsml-prose-mention", Sinks: nil, StrictSink: false, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, CaptureContent: false, AgentName: "", SpanAttributes: nil})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if resp.Content != want {
+			t.Fatalf("prose mention was corrupted:\ngot:  %q\nwant: %q", resp.Content, want)
+		}
+	})
 }
 
 func TestDSMLStepRecoveryRecoversDeclaredTool(t *testing.T) {
