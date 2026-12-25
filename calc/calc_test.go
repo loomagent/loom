@@ -2,6 +2,7 @@ package calc_test
 
 import (
 	"context"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"strings"
 	"testing"
@@ -258,4 +259,40 @@ func TestComputeDateBetweenAndUnix(t *testing.T) {
 			t.Fatalf("sec=%q ms=%q", sec.ISO, ms.ISO)
 		}
 	})
+}
+
+func TestResultJSONOmitsFalseRounded(t *testing.T) {
+	t.Parallel()
+
+	exactEval, err := jsonv2.Marshal(calc.EvalResult{Expression: "0.1 + 0.2", Exact: "3/10", Decimal: "0.3", Rounded: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(exactEval) != `{"expression":"0.1 + 0.2","exact":"3/10","decimal":"0.3"}` {
+		t.Fatalf("exact eval JSON = %s", exactEval)
+	}
+
+	roundedEval, err := jsonv2.Marshal(calc.EvalResult{Expression: "1 / 3", Exact: "1/3", Decimal: "0.3333", Rounded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(roundedEval) != `{"expression":"1 / 3","exact":"1/3","decimal":"0.3333","rounded":true}` {
+		t.Fatalf("rounded eval JSON = %s", roundedEval)
+	}
+
+	exactConvert, err := jsonv2.Marshal(calc.ConvertResult{Exact: "16777216/15625", Decimal: "1073.741824", Unit: "MB", Rounded: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(exactConvert) != `{"exact":"16777216/15625","decimal":"1073.741824","unit":"MB"}` {
+		t.Fatalf("exact convert JSON = %s", exactConvert)
+	}
+
+	roundedConvert, err := jsonv2.Marshal(calc.ConvertResult{Exact: "340/9", Decimal: "37.7778", Unit: "C", Rounded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(roundedConvert) != `{"exact":"340/9","decimal":"37.7778","unit":"C","rounded":true}` {
+		t.Fatalf("rounded convert JSON = %s", roundedConvert)
+	}
 }

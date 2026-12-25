@@ -43,8 +43,9 @@ type Schema struct { //nolint:recvcheck // MarshalJSON keeps a value receiver so
 	// the keyword is omitted entirely.
 	AdditionalProperties *bool `json:"additionalProperties,omitempty"`
 
-	// Array keywords.
-	Items *Schema `json:"items,omitempty"`
+	// Array keywords. omitzero, not omitempty, so an explicit empty item schema
+	// ("items": {}) survives round-trips instead of being silently dropped.
+	Items *Schema `json:"items,omitzero"`
 
 	// AllOf holds subschemas the instance must satisfy in full. It is how the subset
 	// says "this value obeys all of these", which a single value keyword cannot: a
@@ -52,8 +53,9 @@ type Schema struct { //nolint:recvcheck // MarshalJSON keeps a value receiver so
 	// two branches rather than one keyword that replaces the other.
 	AllOf []*Schema `json:"allOf,omitempty"`
 
-	// Value keywords.
-	Enum []any `json:"enum,omitempty"`
+	// Value keywords. omitzero on Enum preserves an explicit empty enum ("enum": []),
+	// which rejects every value, rather than dropping it into an unconstrained schema.
+	Enum []any `json:"enum,omitzero"`
 	// Const is raw JSON, not a Go value: nil means "no const", while a literal
 	// null is the four bytes null. A Go value could not tell those apart, and
 	// would also round a large integer through float64. omitzero, not omitempty,

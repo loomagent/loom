@@ -382,13 +382,117 @@ func TestTruncationPreviewEndsOnAWholeCharacter(t *testing.T) {
 func TestTruncationNoticeStaysValidJSONForInvalidUTF8(t *testing.T) {
 	t.Parallel()
 
-	output := "\xff\xfe" + strings.Repeat("\x80", loom.DefaultMaxToolOutputBytes)
-	out, err := newOutputTool(output, nil).Invoke(t.Context(), "{}")
-	if err != nil {
-		t.Fatal(err)
+	t.Run("contiguous_invalid_run_collapses_to_replacement", func(t *testing.T) {
+		t.Parallel()
+		output := "\xff\xfe" + strings.Repeat("\x80", loom.DefaultMaxToolOutputBytes)
+		out, err := newOutputTool(output, nil).Invoke(t.Context(), "{}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if notice := decodeNotice(t, out); !notice.Truncated || notice.Preview != "\uFFFD" || len(notice.Preview) > 1024 {
+			t.Fatalf("notice = %+v", notice)
+		}
+	})
+
+	t.Run("alternating_invalid_bytes_bounded_at_default_preview_limit", func(t *testing.T) {
+		t.Parallel()
+		output := strings.Repeat("\xffa", loom.DefaultMaxToolOutputBytes)
+		out, err := newOutputTool(output, nil).Invoke(t.Context(), "{}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if notice := decodeNotice(t, out); !notice.Truncated || !utf8.ValidString(notice.Preview) || len(notice.Preview) > 1024 || len(notice.Preview) == 0 {
+			t.Fatalf("notice = %+v (preview len=%d)", notice, len(notice.Preview))
+		}
+	})
+}
+
+func TestTruncationNoticeBoundsNormalizedUTF8ToLimit(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		output      string
+		limit       int
+		wantPreview string
+	}{
+		{
+			name:        "alternating_invalid_bytes_rebounded",
+			output:      "\xffa\xffa\xffa\xffa\xffa\xff",
+			limit:       10,
+			wantPreview: "\uFFFDa\uFFFDa",
+		},
+		{
+			name:        "tiny_limit_1_invalid_prefix",
+			output:      "\xffab",
+			limit:       1,
+			wantPreview: "",
+		},
+		{
+			name:        "tiny_limit_smaller_than_replacement_rune",
+			output:      "\xff\xfe\xfd",
+			limit:       2,
+			wantPreview: "",
+		},
+		{
+			name:        "stray_continuation_bytes_keep_preceding_ascii",
+			output:      "abcd\x80\x80\x80",
+			limit:       5,
+			wantPreview: "abcd",
+		},
+		{
+			name:        "incomplete_multibyte_prefix_limit_3",
+			output:      "ab\xe5\xadcdef",
+			limit:       3,
+			wantPreview: "ab",
+		},
+		{
+			name:        "incomplete_multibyte_prefix_limit_4",
+			output:      "ab\xe5\xadcdef",
+			limit:       4,
+			wantPreview: "ab",
+		},
+		{
+			name:        "incomplete_multibyte_prefix_limit_5",
+			output:      "ab\xe5\xadcdef",
+			limit:       5,
+			wantPreview: "ab\uFFFD",
+		},
+		{
+			name:        "four_byte_emoji_followed_by_stray_continuation_limit_4",
+			output:      "😀\x80\x80",
+			limit:       4,
+			wantPreview: "😀",
+		},
+		{
+			name:        "four_byte_emoji_followed_by_stray_continuation_limit_5",
+			output:      "😀\x80\x80",
+			limit:       5,
+			wantPreview: "😀",
+		},
+		{
+			name:        "multibyte_rune_wider_than_limit",
+			output:      "字abc",
+			limit:       2,
+			wantPreview: "",
+		},
 	}
-	if notice := decodeNotice(t, out); !notice.Truncated || !utf8.ValidString(notice.Preview) {
-		t.Fatalf("notice = %+v", notice)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := newOutputTool(tc.output, nil, loom.WithMaxOutputBytes(tc.limit)).Invoke(t.Context(), "{}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			notice := decodeNotice(t, out)
+			if !notice.Truncated || notice.Bytes != len(tc.output) || notice.Limit != tc.limit {
+				t.Fatalf("notice = %+v, want bytes=%d limit=%d", notice, len(tc.output), tc.limit)
+			}
+			if !utf8.ValidString(notice.Preview) || len(notice.Preview) > tc.limit || notice.Preview != tc.wantPreview {
+				t.Fatalf("preview = %q (len=%d), want %q", notice.Preview, len(notice.Preview), tc.wantPreview)
+			}
+		})
 	}
 }
 

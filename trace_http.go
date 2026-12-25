@@ -156,13 +156,14 @@ func HeadersJSON(h http.Header) string {
 	for name, values := range h {
 		masked := make([]string, len(values))
 		for i, v := range values {
+			clean := strings.ToValidUTF8(v, "\uFFFD")
 			if isAPIKeyHeader(name) {
-				masked[i] = maskSecret(v)
+				masked[i] = maskSecret(clean)
 			} else {
-				masked[i] = v
+				masked[i] = clean
 			}
 		}
-		out[http.CanonicalHeaderKey(name)] = masked
+		out[http.CanonicalHeaderKey(strings.ToValidUTF8(name, "\uFFFD"))] = masked
 	}
 	b, err := jsonv2.Marshal(out, jsonv2.Deterministic(true))
 	if err != nil {
