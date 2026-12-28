@@ -233,7 +233,7 @@ func (c *Client) readOnce(ctx context.Context, target string) (string, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", HTTPError{StatusCode: resp.StatusCode, Body: string(responseBody), RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
-	return strings.TrimSpace(string(responseBody)), nil
+	return strings.ToValidUTF8(strings.TrimSpace(string(responseBody)), "\uFFFD"), nil
 }
 
 func (c *Client) retryable(ctx context.Context, err error, attempt int) (bool, time.Duration) {

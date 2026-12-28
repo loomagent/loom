@@ -35,7 +35,7 @@ type EvalResult struct {
 	Expression string `json:"expression"`
 	Exact      string `json:"exact"`
 	Decimal    string `json:"decimal"`
-	Rounded    bool   `json:"rounded,omitempty"`
+	Rounded    bool   `json:"rounded,omitzero"`
 }
 
 // FormattedRat holds the exact fraction and decimal representation of a rational.

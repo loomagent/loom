@@ -13,6 +13,7 @@ import (
 	"testing/iotest"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -216,7 +217,7 @@ func assertLLMSpanAttrs(t *testing.T, llm sdktrace.ReadOnlySpan) {
 	if err := jsonv2.Unmarshal([]byte(l[attrGenAIOutputMessages].AsString()), &output); err != nil {
 		t.Fatal(err)
 	}
-	if len(output) != 1 || output[0].Parts[0].Type != "reasoning" || output[0].Parts[1].Content != "checking" || output[0].Parts[2].Name != "lookup" {
+	if len(output) != 1 || output[0].Parts[0].Type != "reasoning" || output[0].Parts[1].Content != "checking" || output[0].Parts[2].Name != "lookup" || string(output[0].Parts[2].Arguments) != `{}` {
 		t.Fatalf("output messages: %+v", output)
 	}
 	if !strings.Contains(l[attrGenAIToolDefinitions].AsString(), "Looks things up.") || l[attrGenAIRequestToolChoice].AsString() != "auto" ||
@@ -488,6 +489,175 @@ func TestHeadersJSONMasksOnlyAPIKeyHeaders(t *testing.T) {
 
 	got := loom.HeadersJSON(http.Header{"authorization": {"Bearer sk-1234567890abcdef"}, "Cookie": {"session=abc"}})
 	if got != `{"Authorization":["Bearer sk-1***cdef(len=19)"],"Cookie":["session=abc"]}` {
+		t.Fatalf("HeadersJSON = %s", got)
+	}
+}
+
+//nolint:paralleltest // installs the process-wide OpenTelemetry TracerProvider the spans are read from
+func TestTraceEncodesToolArgumentsAndEmptySchemasStrictly(t *testing.T) {
+	rec := installRecorder(t)
+	model := &mockChatModel{chunks: []*loom.Chunk{
+		{ContentDelta: "done", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: loom.FinishReasonStop, Usage: nil, Model: ""},
+	}}
+	calls := []loom.ToolCall{
+		{ID: "c-valid", Name: "fn", Arguments: `{"q":"a<b>&c"}`},
+		{ID: "c-empty-obj", Name: "fn", Arguments: `{}`},
+		{ID: "c-null", Name: "fn", Arguments: `null`},
+		{ID: "c-blank", Name: "fn", Arguments: "   "},
+		{ID: "c-dup", Name: "fn", Arguments: `{"a":1,"a":2}`},
+		{ID: "c-invalid-utf8", Name: "fn", Arguments: "{\"a\":\"\xff\"}"},
+		{ID: "c-truncated-utf8", Name: "fn", Arguments: "{\"q\":\"\xe4\xb8"},
+		{ID: "c-html-js", Name: "fn", Arguments: "<script>&\u2028\u2029"},
+	}
+	_, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		return w.Step(ctx, "strict", func(ctx context.Context, s loom.Step) error {
+			_, callErr := loom.StreamLLMToStep(ctx, s, "strict.test", model, loom.ChatRequest{
+				Messages: []loom.Message{
+					{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("run")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+					{Role: loom.RoleAssistant, ToolCalls: calls, Parts: nil, ReasoningContent: "", ReasoningDetails: nil, Name: "", ToolCallID: ""},
+				},
+				Tools: []loom.ToolInfo{
+					{Name: "no_args", Description: "No args.", Parameters: nil, Billable: false, EndsToolPhase: false},
+					{Name: "any_args", Description: "Any JSON.", Parameters: new(loom.Schema), Billable: false, EndsToolPhase: false},
+				},
+				ToolChoice:       nil,
+				Temperature:      nil,
+				TopP:             nil,
+				MaxTokens:        nil,
+				Stop:             nil,
+				Reasoning:        loom.Reasoning{Mode: "", Effort: ""},
+				ResponseFormat:   "",
+				StructuredOutput: nil,
+			})
+			return callErr
+		})
+	}, loom.RunOptions{ConversationID: "conv-strict", CaptureContent: true, Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, AgentName: "", SpanAttributes: nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	llmSpan := spansByKind(rec)[spanKindLLM][0]
+	attrs := spanAttrs(llmSpan)
+	rawInput := attrs[attrGenAIInputMessages].AsString()
+	if strings.HasPrefix(rawInput, "<marshal error:") {
+		t.Fatalf("gen_ai.input.messages failed to marshal: %s", rawInput)
+	}
+	if strings.Contains(rawInput, `\u003c`) || strings.Contains(rawInput, `\u003e`) || strings.Contains(rawInput, `\u0026`) || strings.Contains(rawInput, `\u2028`) || strings.Contains(rawInput, `\u2029`) {
+		t.Fatalf("gen_ai.input.messages used v1 HTML/JS escaping: %s", rawInput)
+	}
+
+	var msgs []otelMessage
+	if unmarshalErr := jsonv2.Unmarshal([]byte(rawInput), &msgs); unmarshalErr != nil {
+		t.Fatalf("unmarshal gen_ai.input.messages: %v\nraw: %s", unmarshalErr, rawInput)
+	}
+	if len(msgs) != 2 || len(msgs[1].Parts) != len(calls) {
+		t.Fatalf("parts = %+v", msgs)
+	}
+	wantArgs := []string{
+		`{"q":"a<b>&c"}`,
+		`{}`,
+		`null`,
+		``,
+		`"{\"a\":1,\"a\":2}"`,
+		`"{\"a\":\"` + "\uFFFD" + `\"}"`,
+		`"{\"q\":\"` + "\uFFFD" + `"`,
+		`"<script>&` + "\u2028\u2029" + `"`,
+	}
+	for i, want := range wantArgs {
+		if got := string(msgs[1].Parts[i].Arguments); got != want {
+			t.Errorf("part[%d] (%s) arguments = %q, want %q", i, calls[i].ID, got, want)
+		}
+	}
+
+	rawDefs := attrs[attrGenAIToolDefinitions].AsString()
+	var defs []map[string]jsontext.Value
+	if unmarshalErr := jsonv2.Unmarshal([]byte(rawDefs), &defs); unmarshalErr != nil {
+		t.Fatalf("unmarshal gen_ai.tool.definitions: %v", unmarshalErr)
+	}
+	if len(defs) != 2 {
+		t.Fatalf("defs = %s", rawDefs)
+	}
+	if _, hasParams := defs[0]["parameters"]; hasParams {
+		t.Fatalf("nil schema emitted parameters: %s", rawDefs)
+	}
+	if got := string(defs[1]["parameters"]); got != "{}" {
+		t.Fatalf("empty schema parameters = %q, want {}", got)
+	}
+}
+
+//nolint:paralleltest // installs the process-wide OpenTelemetry TracerProvider the spans are read from
+func TestTraceNormalizesInvalidUTF8InSpanStrings(t *testing.T) {
+	rec := installRecorder(t)
+	model := &mockChatModel{chunks: []*loom.Chunk{
+		{ReasoningContentDelta: "think\xffmore", ContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: "", Usage: nil, Model: ""},
+		{ContentDelta: "reply\xfeend", ReasoningContentDelta: "", ReasoningDetails: nil, ToolCallDeltas: nil, FinishReason: loom.FinishReasonStop, Usage: nil, Model: ""},
+	}}
+	tool := loom.NewTool("raw", "desc\xffbad", nil, time.Minute, func(context.Context, string) (string, error) {
+		return "tool\xffout", nil
+	})
+	registry := loom.NewToolRegistry(tool)
+	_, err := loom.Run(t.Context(), func(ctx context.Context, w loom.TurnWriter, _ []loom.Turn, _ loom.UserMessage) error {
+		return w.Step(ctx, "utf8", func(ctx context.Context, s loom.Step) error {
+			if _, callErr := loom.StreamLLMToStep(ctx, s, "utf8.test", model, loom.ChatRequest{
+				Messages: []loom.Message{
+					{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("ask\xffnow")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+					{Role: loom.RoleTool, ToolCallID: "call-1", Parts: []loom.ContentPart{loom.TextPart("prev\xe4\xb8")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""},
+				},
+				Tools:            []loom.ToolInfo{{Name: "raw", Description: "desc\xffbad", Parameters: nil, Billable: false, EndsToolPhase: false}},
+				ToolChoice:       nil,
+				Temperature:      nil,
+				TopP:             nil,
+				MaxTokens:        nil,
+				Stop:             nil,
+				Reasoning:        loom.Reasoning{Mode: "", Effort: ""},
+				ResponseFormat:   "",
+				StructuredOutput: nil,
+			}); callErr != nil {
+				return callErr
+			}
+			_, execErr := loom.ExecuteToolCalls(ctx, s, registry, []loom.ToolCall{{ID: "c1", Name: "raw", Arguments: "{\"x\":\"\xff\"}"}})
+			return execErr
+		})
+	}, loom.RunOptions{ConversationID: "conv-utf8", CaptureContent: true, Sinks: nil, History: nil, Input: loom.UserMessage{Parts: nil, Source: "", Purpose: ""}, TurnIndex: 0, Metadata: nil, OnSinkErr: nil, StrictSink: false, AgentName: "", SpanAttributes: nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	llmAttrs := spanAttrs(spansByKind(rec)[spanKindLLM][0])
+	for _, key := range []string{attrGenAIInputMessages, attrGenAIOutputMessages, attrGenAIToolDefinitions} {
+		raw := llmAttrs[key].AsString()
+		if strings.HasPrefix(raw, "<marshal error:") || !utf8.ValidString(raw) {
+			t.Fatalf("%s degraded on invalid UTF-8: %q", key, raw)
+		}
+		var decoded any
+		if unmarshalErr := jsonv2.Unmarshal([]byte(raw), &decoded); unmarshalErr != nil {
+			t.Fatalf("%s is not valid JSON: %v\nraw: %s", key, unmarshalErr, raw)
+		}
+	}
+	if !strings.Contains(llmAttrs[attrGenAIInputMessages].AsString(), "ask\uFFFDnow") || !strings.Contains(llmAttrs[attrGenAIInputMessages].AsString(), "prev\uFFFD") {
+		t.Fatalf("input messages = %s", llmAttrs[attrGenAIInputMessages].AsString())
+	}
+	if !strings.Contains(llmAttrs[attrGenAIOutputMessages].AsString(), "think\uFFFDmore") || !strings.Contains(llmAttrs[attrGenAIOutputMessages].AsString(), "reply\uFFFDend") {
+		t.Fatalf("output messages = %s", llmAttrs[attrGenAIOutputMessages].AsString())
+	}
+	if !strings.Contains(llmAttrs[attrGenAIToolDefinitions].AsString(), "desc\uFFFDbad") {
+		t.Fatalf("tool definitions = %s", llmAttrs[attrGenAIToolDefinitions].AsString())
+	}
+
+	toolAttrs := spanAttrs(spansByKind(rec)[spanKindTool][0])
+	if got := toolAttrs[attrGenAIToolArgs].AsString(); !utf8.ValidString(got) || got != "{\"x\":\"\uFFFD\"}" {
+		t.Fatalf("tool args = %q", got)
+	}
+	if got := toolAttrs[attrGenAIToolResult].AsString(); !utf8.ValidString(got) || got != "tool\uFFFDout" {
+		t.Fatalf("tool result = %q", got)
+	}
+}
+
+func TestHeadersJSONNormalizesInvalidUTF8Values(t *testing.T) {
+	t.Parallel()
+
+	got := loom.HeadersJSON(http.Header{"X-Raw": {"ok\xfftail"}, "Cookie": {"session=abc"}})
+	if got != `{"Cookie":["session=abc"],"X-Raw":["ok`+"\uFFFD"+`tail"]}` {
 		t.Fatalf("HeadersJSON = %s", got)
 	}
 }

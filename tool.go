@@ -2,12 +2,12 @@ package loom
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -276,9 +276,10 @@ func (t *Tool) Timeout() time.Duration { return t.timeout }
 //
 // where bytes is the original length, limit the tool's output limit, and preview
 // the original output's first 1 KiB, or limit bytes if smaller, cut back to a
-// whole UTF-8 character. The notice holds no natural-language text to localize; a
-// host can rewrite it with react's TransformToolResults. The output that
-// accompanies an error is never truncated.
+// whole UTF-8 character (with invalid UTF-8 sequences replaced by U+FFFD and
+// re-bounded to the preview limit). The notice holds no natural-language text to
+// localize; a host can rewrite it with react's TransformToolResults. The output
+// that accompanies an error is never truncated.
 func (t *Tool) Invoke(ctx context.Context, argumentsJSON string) (string, error) {
 	if !t.built() {
 		return "", errToolNotBuilt
@@ -321,20 +322,56 @@ type truncatedToolOutput struct {
 
 // truncationNotice builds the notice for output, which is longer than limit.
 func truncationNotice(output string, limit int) string {
-	cut := min(truncatedPreviewBytes, limit)
-	// Back off to the start of the rune the cut falls in. A valid UTF-8 rune is at
-	// most utf8.UTFMax bytes, so this never drops more than one character; invalid
-	// bytes are left for the encoder to replace.
-	for back := 0; back < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(output[cut]); back++ {
-		cut--
+	notice := truncatedToolOutput{
+		Truncated: true,
+		Bytes:     len(output),
+		Limit:     limit,
+		Preview:   truncatePreview(output, min(truncatedPreviewBytes, limit)),
 	}
-	notice := truncatedToolOutput{Truncated: true, Bytes: len(output), Limit: limit, Preview: output[:cut]}
-	data, err := jsonv2.Marshal(notice, jsontext.AllowInvalidUTF8(true))
+	data, err := jsonv2.Marshal(notice)
 	if err != nil {
-		// Unreachable: the notice holds only numbers and a string the encoder accepts.
+		// Unreachable: notice holds only valid UTF-8 strings, ints, and a bool.
 		return fmt.Sprintf(`{"truncated":true,"bytes":%d,"limit":%d,"preview":""}`, len(output), limit)
 	}
 	return string(data)
+}
+
+// truncatePreview returns a valid UTF-8 prefix of output whose byte length never exceeds
+// maxBytes. Valid UTF-8 avoids splitting a multi-byte rune; invalid UTF-8 runs are
+// normalized explicitly with U+FFFD and re-bounded to maxBytes on a rune boundary.
+func truncatePreview(output string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	cut := min(maxBytes, len(output))
+	if cut < len(output) {
+		// Back off to the start of the rune the cut falls in. A valid UTF-8 rune is at
+		// most utf8.UTFMax bytes, so this never drops more than one character.
+		for back := 0; back < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(output[cut]); back++ {
+			cut--
+		}
+		// Only keep the backoff when it actually landed on a multi-byte rune straddling
+		// maxBytes; stray invalid continuation bytes should not drop preceding valid text.
+		if cut < maxBytes {
+			r, size := utf8.DecodeRuneInString(output[cut:])
+			if (r == utf8.RuneError && size == 1) || cut+size <= maxBytes {
+				cut = maxBytes
+			}
+		}
+	}
+	preview := output[:cut]
+	if utf8.ValidString(preview) {
+		return preview
+	}
+	preview = strings.ToValidUTF8(preview, "\uFFFD")
+	if len(preview) <= maxBytes {
+		return preview
+	}
+	cut = maxBytes
+	for cut > 0 && !utf8.RuneStart(preview[cut]) {
+		cut--
+	}
+	return preview[:cut]
 }
 
 // ToolOption configures a tool at [NewTool], [NewArgsTool], or [Tool.With].

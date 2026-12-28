@@ -12,7 +12,7 @@ type ConvertResult struct {
 	Exact   string `json:"exact"`
 	Decimal string `json:"decimal"`
 	Unit    string `json:"unit"`
-	Rounded bool   `json:"rounded,omitempty"`
+	Rounded bool   `json:"rounded,omitzero"`
 }
 
 type unitDimension string

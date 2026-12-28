@@ -367,3 +367,21 @@ func TestBackoffClampsInsteadOfOverflowing(t *testing.T) {
 		}
 	})
 }
+
+func TestReadNormalizesInvalidUTF8ForStrictJSON(t *testing.T) {
+	t.Parallel()
+
+	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("  # Title\nbody\xffend  "))
+	})
+	doc, err := client.Read(t.Context(), web.ReadRequest{URL: "https://example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Markdown != "# Title\nbody\uFFFDend" {
+		t.Fatalf("markdown = %q", doc.Markdown)
+	}
+	if _, marshalErr := jsonv2.Marshal(doc); marshalErr != nil {
+		t.Fatalf("strict jsonv2.Marshal failed: %v", marshalErr)
+	}
+}

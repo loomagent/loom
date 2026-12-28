@@ -196,7 +196,9 @@ func TestMarshalRoundTrip(t *testing.T) {
 		"type": "object",
 		"properties": {
 			"a": {"type": "string", "enum": ["a"], "pattern": "^a", "const": null, "allOf": [{"pattern": "\\S"}]},
-			"b": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3, "uniqueItems": true}
+			"b": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3, "uniqueItems": true},
+			"c": {"type": "array", "items": {}},
+			"d": {"enum": []}
 		},
 		"required": ["a"],
 		"additionalProperties": false
@@ -204,6 +206,9 @@ func TestMarshalRoundTrip(t *testing.T) {
 	data, err := jsonv2.Marshal(original)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"items":{}`) || !strings.Contains(string(data), `"enum":[]`) {
+		t.Fatalf("empty items or enum was dropped during marshal: %s", data)
 	}
 	var round schema.Schema
 	if unmarshalErr := jsonv2.Unmarshal(data, &round); unmarshalErr != nil {

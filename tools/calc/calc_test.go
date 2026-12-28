@@ -4,6 +4,7 @@ import (
 	"context"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,9 @@ func TestNewEvalTool(t *testing.T) {
 	if got.Expression != "0.1 + 0.2" || got.Exact != "3/10" || got.Decimal != "0.3" || got.Rounded {
 		t.Fatalf("got = %+v", got)
 	}
+	if strings.Contains(out, `"rounded"`) {
+		t.Fatalf("exact eval result should omit rounded: %s", out)
+	}
 }
 
 func TestNewEvalPlacesAndCancellation(t *testing.T) {
@@ -43,6 +47,9 @@ func TestNewEvalPlacesAndCancellation(t *testing.T) {
 	}
 	if got.Decimal != "0.3333" || !got.Rounded {
 		t.Fatalf("got = %+v", got)
+	}
+	if !strings.Contains(out, `"rounded":true`) {
+		t.Fatalf("rounded eval result missing rounded=true: %s", out)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -66,6 +73,17 @@ func TestNewConvertTool(t *testing.T) {
 	}
 	if got.Exact != "16777216/15625" || got.Decimal != "1073.741824" || got.Unit != "MB" {
 		t.Fatalf("got = %+v", got)
+	}
+	if strings.Contains(out, `"rounded"`) {
+		t.Fatalf("exact convert result should omit rounded: %s", out)
+	}
+
+	roundedOut, err := tool.Invoke(t.Context(), `{"value":"100","from":"F","to":"C","places":4}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(roundedOut, `"rounded":true`) {
+		t.Fatalf("rounded convert result missing rounded=true: %s", roundedOut)
 	}
 }
 
