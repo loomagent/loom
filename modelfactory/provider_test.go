@@ -12,7 +12,7 @@ import (
 func TestProviderValues(t *testing.T) {
 	t.Parallel()
 
-	want := []modelfactory.Provider{modelfactory.ProviderArk, modelfactory.ProviderDeepSeek, modelfactory.ProviderOpenRouter, modelfactory.ProviderZhipuAI}
+	want := []modelfactory.Provider{modelfactory.ProviderArk, modelfactory.ProviderDeepSeek, modelfactory.ProviderOpenRouter, modelfactory.ProviderResponses, modelfactory.ProviderZhipuAI}
 	got := modelfactory.ProviderValues()
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ProviderValues() = %v, want %v", got, want)

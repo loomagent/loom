@@ -15,6 +15,7 @@ import (
 	"github.com/loomagent/loom/providers/ark"
 	"github.com/loomagent/loom/providers/deepseek"
 	"github.com/loomagent/loom/providers/openrouter"
+	"github.com/loomagent/loom/providers/responses"
 	"github.com/loomagent/loom/providers/zhipuai"
 )
 
@@ -135,6 +136,17 @@ func Build(cfg Config) (loom.ChatModel, error) {
 		})
 	case ProviderOpenRouter:
 		model, err = openrouter.New(openrouter.Config{
+			Ref:            cfg.Ref,
+			APIKey:         cfg.APIKey,
+			ModelName:      cfg.Model,
+			BaseURL:        cfg.BaseURL,
+			Retry:          retry,
+			HTTPClient:     cfg.HTTPClient,
+			Capabilities:   cfg.Capabilities,
+			RequestHeaders: cfg.RequestHeaders,
+		})
+	case ProviderResponses:
+		model, err = responses.New(responses.Config{
 			Ref:            cfg.Ref,
 			APIKey:         cfg.APIKey,
 			ModelName:      cfg.Model,
