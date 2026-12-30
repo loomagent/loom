@@ -21,6 +21,7 @@ const (
 	ProviderArk        Provider = "ark"
 	ProviderDeepSeek   Provider = "deepseek"
 	ProviderOpenRouter Provider = "openrouter"
+	ProviderResponses  Provider = "responses"
 )
 
 // providerValues lists the supported providers in stable order, in a fresh slice.
@@ -29,6 +30,7 @@ func providerValues() []Provider {
 		ProviderArk,
 		ProviderDeepSeek,
 		ProviderOpenRouter,
+		ProviderResponses,
 		ProviderZhipuAI,
 	}
 }
@@ -46,7 +48,7 @@ func (p Provider) String() string {
 // Valid reports whether p is one of the providers supported by Build.
 func (p Provider) Valid() bool {
 	switch p {
-	case ProviderArk, ProviderDeepSeek, ProviderOpenRouter, ProviderZhipuAI:
+	case ProviderArk, ProviderDeepSeek, ProviderOpenRouter, ProviderResponses, ProviderZhipuAI:
 		return true
 	default:
 		return false

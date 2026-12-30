@@ -22,6 +22,7 @@ import (
 	"github.com/loomagent/loom/providers/ark"
 	"github.com/loomagent/loom/providers/deepseek"
 	"github.com/loomagent/loom/providers/openrouter"
+	"github.com/loomagent/loom/providers/responses"
 	"github.com/loomagent/loom/providers/zhipuai"
 )
 
@@ -49,6 +50,8 @@ func constructHeaderModel(cfg modelfactory.Config, entry string) (loom.ChatModel
 		return deepseek.New(deepseek.Config{APIKey: cfg.APIKey, ModelName: cfg.Model, BaseURL: cfg.BaseURL, HTTPClient: cfg.HTTPClient, Retry: cfg.Retry, Capabilities: cfg.Capabilities, RequestHeaders: cfg.RequestHeaders, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}})
 	case modelfactory.ProviderOpenRouter:
 		return openrouter.New(openrouter.Config{APIKey: cfg.APIKey, ModelName: cfg.Model, BaseURL: cfg.BaseURL, HTTPClient: cfg.HTTPClient, Retry: cfg.Retry, Capabilities: cfg.Capabilities, RequestHeaders: cfg.RequestHeaders, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}})
+	case modelfactory.ProviderResponses:
+		return responses.New(responses.Config{APIKey: cfg.APIKey, ModelName: cfg.Model, BaseURL: cfg.BaseURL, HTTPClient: cfg.HTTPClient, Retry: cfg.Retry, Capabilities: cfg.Capabilities, RequestHeaders: cfg.RequestHeaders, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}})
 	case modelfactory.ProviderZhipuAI:
 		return zhipuai.New(zhipuai.Config{APIKey: cfg.APIKey, ModelName: cfg.Model, BaseURL: cfg.BaseURL, HTTPClient: cfg.HTTPClient, Retry: cfg.Retry, Capabilities: cfg.Capabilities, RequestHeaders: cfg.RequestHeaders, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}})
 	default:
@@ -100,6 +103,19 @@ func respondToHeaderRequest(t *testing.T, w http.ResponseWriter, r *http.Request
 	}
 	if err := jsonv2.UnmarshalRead(r.Body, &body); err != nil {
 		t.Errorf("invalid request JSON: %v", err)
+	}
+	if strings.HasSuffix(r.URL.Path, "/responses") {
+		if !body.Stream {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, headerFixture(t, `{"id":"fake","object":"response","status":"completed","model":"fake-model","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "event: response.output_text.delta\ndata: %s\n\nevent: response.completed\ndata: %s\n\n",
+			headerFixture(t, `{"type":"response.output_text.delta","delta":"ok"}`),
+			headerFixture(t, `{"type":"response.completed","response":{"id":"fake","status":"completed","model":"fake-model"}}`),
+		)
+		return
 	}
 	if !body.Stream {
 		w.Header().Set("Content-Type", "application/json")
@@ -316,6 +332,9 @@ func firstFrameError(provider modelfactory.Provider) string {
 	if provider == modelfactory.ProviderOpenRouter {
 		frame = `{"error":{"code":503,"message":"try again"}}`
 	}
+	if provider == modelfactory.ProviderResponses {
+		frame = `{"type":"error","code":"ServiceUnavailable","message":"try again"}`
+	}
 	if provider == modelfactory.ProviderZhipuAI {
 		frame = `{"error":{"code":"1305","message":"try again"}}`
 	}
@@ -355,7 +374,9 @@ type probeRequest struct {
 		Type string `json:"type"`
 	} `json:"thinking"`
 	Reasoning struct {
-		Enabled bool `json:"enabled"`
+		Enabled bool   `json:"enabled"`
+		Effort  string `json:"effort"`
+		Summary string `json:"summary"`
 	} `json:"reasoning"`
 	ResponseFormat struct {
 		Type       string `json:"type"`
@@ -363,6 +384,12 @@ type probeRequest struct {
 			Schema loom.Schema `json:"schema"`
 		} `json:"json_schema"`
 	} `json:"response_format"`
+	Text struct {
+		Format struct {
+			Type   string      `json:"type"`
+			Schema loom.Schema `json:"schema"`
+		} `json:"format"`
+	} `json:"text"`
 }
 
 // probeAccountHandler checks the account header and answers each probe with acceptable evidence.
@@ -378,10 +405,20 @@ func probeAccountHandler(t *testing.T) http.Handler {
 		}
 		content := probeAnswerContent(t, &request)
 		tokens := 0
-		if request.Thinking.Type == "enabled" || request.Reasoning.Enabled {
+		if request.Thinking.Type == "enabled" || request.Reasoning.Enabled ||
+			(request.Reasoning.Effort != "" && request.Reasoning.Effort != "none") ||
+			request.Reasoning.Summary != "" {
 			tokens = 1
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/responses") {
+			_ = jsonv2.MarshalWrite(w, map[string]any{
+				"id": "resp_probe", "object": "response", "status": "completed", "model": "fake-model",
+				"output": []any{map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": content}}}},
+				"usage":  map[string]any{"input_tokens": 10, "output_tokens": 10, "total_tokens": 20, "output_tokens_details": map[string]any{"reasoning_tokens": tokens}},
+			})
+			return
+		}
 		_ = jsonv2.MarshalWrite(w, map[string]any{
 			"model": "fake-model", "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop"}},
 			"usage": map[string]any{"completion_tokens_details": map[string]any{"reasoning_tokens": tokens}},
@@ -391,11 +428,14 @@ func probeAccountHandler(t *testing.T) http.Handler {
 
 func probeAnswerContent(t *testing.T, request *probeRequest) string {
 	t.Helper()
-	if request.ResponseFormat.Type == "" {
+	if request.ResponseFormat.Type == "" && request.Text.Format.Type == "" {
 		return "ok"
 	}
 	value := map[string]any{"ok": true}
 	if nonce := request.ResponseFormat.JSONSchema.Schema.Properties["nonce"]; nonce != nil {
+		value["nonce"] = nonce.Const
+	}
+	if nonce := request.Text.Format.Schema.Properties["nonce"]; nonce != nil {
 		value["nonce"] = nonce.Const
 	}
 	encoded, err := jsonv2.Marshal(value)
