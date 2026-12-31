@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/modelfactory"
@@ -229,52 +230,54 @@ func (p recordingPermit) Finish(result loom.AttemptResult) {
 func TestBuildPassesAnAttemptLimiterThrough(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"model":"deepseek-chat","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`)
-	}))
-	limiter := &recordingLimiter{acquired: nil, finished: nil}
-	model, err := modelfactory.Build(modelfactory.Config{
-		Provider:       modelfactory.ProviderDeepSeek,
-		APIKey:         "key",
-		Model:          "deepseek-chat",
-		BaseURL:        "https://example.com",
-		HTTPClient:     server.Client(),
-		AttemptLimiter: limiter,
-		QuotaKey:       "credential-fingerprint",
-		QuotaLabel:     "deepseek",
-		Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
-		Retry:          nil,
-		Capabilities:   nil,
-		RequestHeaders: nil,
+	synctest.Test(t, func(t *testing.T) {
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"model":"deepseek-chat","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`)
+		}))
+		limiter := &recordingLimiter{acquired: nil, finished: nil}
+		model, err := modelfactory.Build(modelfactory.Config{
+			Provider:       modelfactory.ProviderDeepSeek,
+			APIKey:         "key",
+			Model:          "deepseek-chat",
+			BaseURL:        "https://example.com",
+			HTTPClient:     server.Client(),
+			AttemptLimiter: limiter,
+			QuotaKey:       "credential-fingerprint",
+			QuotaLabel:     "deepseek",
+			Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+			Retry:          nil,
+			Capabilities:   nil,
+			RequestHeaders: nil,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, chatErr := model.Chat(t.Context(), loom.ChatRequest{
+			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+		}); chatErr != nil {
+			t.Fatal(chatErr)
+		}
+		if len(limiter.acquired) != 1 {
+			t.Fatalf("acquired = %+v", limiter.acquired)
+		}
+		meta := limiter.acquired[0]
+		if meta.QuotaKey != "credential-fingerprint" || meta.QuotaLabel != "deepseek" || meta.Model != "deepseek-chat" {
+			t.Fatalf("meta = %+v", meta)
+		}
+		if len(limiter.finished) != 1 || !limiter.finished[0].Success {
+			t.Fatalf("finished = %+v", limiter.finished)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, chatErr := model.Chat(t.Context(), loom.ChatRequest{
-		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
-		Tools:            nil,
-		ToolChoice:       nil,
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		Stop:             nil,
-		ResponseFormat:   "",
-		StructuredOutput: nil,
-	}); chatErr != nil {
-		t.Fatal(chatErr)
-	}
-	if len(limiter.acquired) != 1 {
-		t.Fatalf("acquired = %+v", limiter.acquired)
-	}
-	meta := limiter.acquired[0]
-	if meta.QuotaKey != "credential-fingerprint" || meta.QuotaLabel != "deepseek" || meta.Model != "deepseek-chat" {
-		t.Fatalf("meta = %+v", meta)
-	}
-	if len(limiter.finished) != 1 || !limiter.finished[0].Success {
-		t.Fatalf("finished = %+v", limiter.finished)
-	}
 }
 
 // A limiter with no quota would pace every attempt under a key nobody else shares, which looks
@@ -306,48 +309,50 @@ func TestBuildRequiresAQuotaWithALimiter(t *testing.T) {
 func TestBuildKeepsTheCallersRetryPolicy(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = fmt.Fprint(w, `{"error":{"message":"down"}}`)
-	}))
-	limiter := &recordingLimiter{acquired: nil, finished: nil}
-	model, err := modelfactory.Build(modelfactory.Config{
-		Provider:       modelfactory.ProviderDeepSeek,
-		APIKey:         "key",
-		Model:          "deepseek-chat",
-		BaseURL:        "https://example.com",
-		HTTPClient:     server.Client(),
-		Retry:          &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}},
-		AttemptLimiter: limiter,
-		QuotaKey:       "fingerprint",
-		Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
-		Capabilities:   nil,
-		RequestHeaders: nil,
-		QuotaLabel:     "",
+	synctest.Test(t, func(t *testing.T) {
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"down"}}`)
+		}))
+		limiter := &recordingLimiter{acquired: nil, finished: nil}
+		model, err := modelfactory.Build(modelfactory.Config{
+			Provider:       modelfactory.ProviderDeepSeek,
+			APIKey:         "key",
+			Model:          "deepseek-chat",
+			BaseURL:        "https://example.com",
+			HTTPClient:     server.Client(),
+			Retry:          &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}},
+			AttemptLimiter: limiter,
+			QuotaKey:       "fingerprint",
+			Ref:            loom.ModelRef{InstanceID: "", SnapshotID: ""},
+			Capabilities:   nil,
+			RequestHeaders: nil,
+			QuotaLabel:     "",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, chatErr := model.Chat(t.Context(), loom.ChatRequest{
+			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+		}); chatErr == nil {
+			t.Fatal("an endpoint that is down must fail")
+		}
+		// Retries are disabled by the caller's policy, so exactly one attempt was admitted.
+		if len(limiter.acquired) != 1 {
+			t.Fatalf("acquired = %d attempts, want the caller's policy to stand", len(limiter.acquired))
+		}
+		if len(limiter.finished) != 1 || limiter.finished[0].Success {
+			t.Fatalf("finished = %+v", limiter.finished)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, chatErr := model.Chat(t.Context(), loom.ChatRequest{
-		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
-		Tools:            nil,
-		ToolChoice:       nil,
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		Stop:             nil,
-		ResponseFormat:   "",
-		StructuredOutput: nil,
-	}); chatErr == nil {
-		t.Fatal("an endpoint that is down must fail")
-	}
-	// Retries are disabled by the caller's policy, so exactly one attempt was admitted.
-	if len(limiter.acquired) != 1 {
-		t.Fatalf("acquired = %d attempts, want the caller's policy to stand", len(limiter.acquired))
-	}
-	if len(limiter.finished) != 1 || limiter.finished[0].Success {
-		t.Fatalf("finished = %+v", limiter.finished)
-	}
 }

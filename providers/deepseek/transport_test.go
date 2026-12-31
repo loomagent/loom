@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/openai/openai-go/v4"
 
@@ -24,22 +25,24 @@ func TestSchemaRequestReachesUnknownModel(t *testing.T) {
 		t.Run(strconv.FormatBool(streaming), func(t *testing.T) {
 			t.Parallel()
 
-			calls := 0
-			server := httptest.NewTestServer(t, schemaRequestHandler(t, streaming, &calls))
-			caps := loom.ReasoningProbeCapabilities(false)
-			m, err := deepseek.New(deepseek.Config{APIKey: "test", BaseURL: "https://example.com" + "/v1", HTTPClient: server.Client(), ModelName: "deepseek-future", Capabilities: &caps, Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, RequestHeaders: nil})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("Use the response schema.")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: "future-effort"}, StructuredOutput: &loom.StructuredOutput{Mode: loom.StructuredOutputJSONSchema, Name: "future_contract", Schema: &loom.Schema{Type: "object", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, Description: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: ""}
-			if streaming {
-				assertSchemaStream(t, m, req)
-			} else {
-				assertSchemaChat(t, m, req)
-			}
-			if calls != 1 {
-				t.Fatalf("upstream calls=%d", calls)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				server := httptest.NewTestServer(t, schemaRequestHandler(t, streaming, &calls))
+				caps := loom.ReasoningProbeCapabilities(false)
+				m, err := deepseek.New(deepseek.Config{APIKey: "test", BaseURL: "https://example.com" + "/v1", HTTPClient: server.Client(), ModelName: "deepseek-future", Capabilities: &caps, Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, RequestHeaders: nil})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("Use the response schema.")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: "future-effort"}, StructuredOutput: &loom.StructuredOutput{Mode: loom.StructuredOutputJSONSchema, Name: "future_contract", Schema: &loom.Schema{Type: "object", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, Description: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: ""}
+				if streaming {
+					assertSchemaStream(t, m, req)
+				} else {
+					assertSchemaChat(t, m, req)
+				}
+				if calls != 1 {
+					t.Fatalf("upstream calls=%d", calls)
+				}
+			})
 		})
 	}
 }
@@ -135,35 +138,37 @@ func assertSchemaChat(t *testing.T, m loom.ChatModel, req loom.ChatRequest) {
 func TestSchemaUpstreamErrorAndDeclaredBusinessGuard(t *testing.T) {
 	t.Parallel()
 
-	calls := 0
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Retry-After", "7")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = fmt.Fprint(w, `{"error":{"message":"This response_format type is unavailable now"}}`)
-	}))
-	req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("JSON")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, StructuredOutput: &loom.StructuredOutput{Mode: loom.StructuredOutputJSONSchema, Name: "probe", Schema: &loom.Schema{Type: "object", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, Description: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: ""}
-	client := server.Client()
-	m, err := deepseek.New(deepseek.Config{APIKey: "test", BaseURL: "https://example.com", HTTPClient: client, ModelName: "deepseek-flash", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, RequestHeaders: nil, Capabilities: nil})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = m.Chat(t.Context(), req)
-	var apiErr *openai.Error
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.Response == nil || apiErr.Response.Header.Get("Retry-After") != "7" || errors.Is(err, loom.ErrUnsupportedCapability) {
-		t.Fatalf("upstream error lost: %v", err)
-	}
-	// The same endpoint behind a model whose declaration excludes json_schema: the
-	// declaration is enforced locally and nothing is sent.
-	declared := loom.ModelCapabilities{StructuredOutput: loom.StructuredOutputJSONObject, Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
-	m, err = deepseek.New(deepseek.Config{APIKey: "test", BaseURL: "https://example.com", HTTPClient: client, ModelName: "deepseek-flash", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, Capabilities: &declared, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, RequestHeaders: nil})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = m.Chat(t.Context(), req)
-	var local *loom.RequestValidationError
-	if !errors.As(err, &local) || calls != 1 {
-		t.Fatalf("business declaration bypassed: calls=%d err=%v", calls, err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"This response_format type is unavailable now"}}`)
+		}))
+		req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("JSON")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, StructuredOutput: &loom.StructuredOutput{Mode: loom.StructuredOutputJSONSchema, Name: "probe", Schema: &loom.Schema{Type: "object", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}, Description: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: ""}
+		client := server.Client()
+		m, err := deepseek.New(deepseek.Config{APIKey: "test", BaseURL: "https://example.com", HTTPClient: client, ModelName: "deepseek-flash", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, RequestHeaders: nil, Capabilities: nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = m.Chat(t.Context(), req)
+		var apiErr *openai.Error
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.Response == nil || apiErr.Response.Header.Get("Retry-After") != "7" || errors.Is(err, loom.ErrUnsupportedCapability) {
+			t.Fatalf("upstream error lost: %v", err)
+		}
+		// The same endpoint behind a model whose declaration excludes json_schema: the
+		// declaration is enforced locally and nothing is sent.
+		declared := loom.ModelCapabilities{StructuredOutput: loom.StructuredOutputJSONObject, Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
+		m, err = deepseek.New(deepseek.Config{APIKey: "test", BaseURL: "https://example.com", HTTPClient: client, ModelName: "deepseek-flash", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, Capabilities: &declared, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, RequestHeaders: nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = m.Chat(t.Context(), req)
+		var local *loom.RequestValidationError
+		if !errors.As(err, &local) || calls != 1 {
+			t.Fatalf("business declaration bypassed: calls=%d err=%v", calls, err)
+		}
+	})
 }

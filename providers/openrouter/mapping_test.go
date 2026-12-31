@@ -219,39 +219,41 @@ func recordingModel(t *testing.T, capabilities *loom.ModelCapabilities) (*openro
 func TestTranslateReasoning(t *testing.T) {
 	t.Parallel()
 
-	send := func(t *testing.T, capabilities *loom.ModelCapabilities, reasoning loom.Reasoning) map[string]any {
-		t.Helper()
-		model, recorder := recordingModel(t, capabilities)
-		req := userRequest()
-		req.Reasoning = reasoning
-		if _, err := model.Chat(t.Context(), req); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		send := func(t *testing.T, capabilities *loom.ModelCapabilities, reasoning loom.Reasoning) map[string]any {
+			t.Helper()
+			model, recorder := recordingModel(t, capabilities)
+			req := userRequest()
+			req.Reasoning = reasoning
+			if _, err := model.Chat(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			return recorder.last(t)
 		}
-		return recorder.last(t)
-	}
-	// A model that declares no reasoning is sent no reasoning object at all.
-	none := loom.ModelCapabilities{Reasoning: loom.ReasoningSupportNone, StructuredOutput: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
-	if body := send(t, &none, loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}); body["reasoning"] != nil {
-		t.Fatalf("omit = %#v", body["reasoning"])
-	}
-	disabled, _ := send(t, nil, loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""})["reasoning"].(map[string]any)
-	if disabled["enabled"] != false {
-		t.Fatalf("disabled = %#v", disabled)
-	}
-	if _, present := disabled["effort"]; present {
-		t.Fatalf("a disabled call sent an effort: %#v", disabled)
-	}
-	enabled, _ := send(t, nil, loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: "high"})["reasoning"].(map[string]any)
-	if enabled["enabled"] != true || enabled["effort"] != "high" {
-		t.Fatalf("enabled = %#v", enabled)
-	}
-	bare, _ := send(t, nil, loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: ""})["reasoning"].(map[string]any)
-	if bare["enabled"] != true {
-		t.Fatalf("enabled without an effort = %#v", bare)
-	}
-	if _, present := bare["effort"]; present {
-		t.Fatalf("an effort appeared from nowhere: %#v", bare)
-	}
+		// A model that declares no reasoning is sent no reasoning object at all.
+		none := loom.ModelCapabilities{Reasoning: loom.ReasoningSupportNone, StructuredOutput: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
+		if body := send(t, &none, loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}); body["reasoning"] != nil {
+			t.Fatalf("omit = %#v", body["reasoning"])
+		}
+		disabled, _ := send(t, nil, loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""})["reasoning"].(map[string]any)
+		if disabled["enabled"] != false {
+			t.Fatalf("disabled = %#v", disabled)
+		}
+		if _, present := disabled["effort"]; present {
+			t.Fatalf("a disabled call sent an effort: %#v", disabled)
+		}
+		enabled, _ := send(t, nil, loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: "high"})["reasoning"].(map[string]any)
+		if enabled["enabled"] != true || enabled["effort"] != "high" {
+			t.Fatalf("enabled = %#v", enabled)
+		}
+		bare, _ := send(t, nil, loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: ""})["reasoning"].(map[string]any)
+		if bare["enabled"] != true {
+			t.Fatalf("enabled without an effort = %#v", bare)
+		}
+		if _, present := bare["effort"]; present {
+			t.Fatalf("an effort appeared from nowhere: %#v", bare)
+		}
+	})
 }
 
 // What the endpoint receives, branch by branch.
@@ -263,37 +265,49 @@ func TestBuildRequestBranches(t *testing.T) {
 	t.Run("roles", func(t *testing.T) {
 		t.Parallel()
 
-		branchRoles(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			branchRoles(t, reasoning)
+		})
 	})
 
 	t.Run("unknown role is refused", func(t *testing.T) {
 		t.Parallel()
 
-		branchUnknownRole(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			branchUnknownRole(t, reasoning)
+		})
 	})
 
 	t.Run("stop sequences", func(t *testing.T) {
 		t.Parallel()
 
-		branchStopSequences(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			branchStopSequences(t, reasoning)
+		})
 	})
 
 	t.Run("tool choice", func(t *testing.T) {
 		t.Parallel()
 
-		branchToolChoice(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			branchToolChoice(t, reasoning)
+		})
 	})
 
 	t.Run("structured output", func(t *testing.T) {
 		t.Parallel()
 
-		branchStructuredOutput(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			branchStructuredOutput(t, reasoning)
+		})
 	})
 
 	t.Run("reasoning travels as an extra field", func(t *testing.T) {
 		t.Parallel()
 
-		branchReasoningExtra(t)
+		synctest.Test(t, func(t *testing.T) {
+			branchReasoningExtra(t)
+		})
 	})
 }
 
@@ -452,48 +466,50 @@ func branchReasoningExtra(t *testing.T) {
 func TestBuildRequestCarriesReasoningBack(t *testing.T) {
 	t.Parallel()
 
-	model, recorder := recordingModel(t, nil)
-	_, err := model.Chat(t.Context(), loom.ChatRequest{
-		Messages: []loom.Message{
-			{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
-			{
-				Role:             loom.RoleAssistant,
-				Parts:            []loom.ContentPart{loom.TextPart("calling")},
-				ReasoningContent: "the chain so far",
-				ToolCalls:        []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: `{}`}},
-				ReasoningDetails: nil,
-				Name:             "",
-				ToolCallID:       "",
+	synctest.Test(t, func(t *testing.T) {
+		model, recorder := recordingModel(t, nil)
+		_, err := model.Chat(t.Context(), loom.ChatRequest{
+			Messages: []loom.Message{
+				{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+				{
+					Role:             loom.RoleAssistant,
+					Parts:            []loom.ContentPart{loom.TextPart("calling")},
+					ReasoningContent: "the chain so far",
+					ToolCalls:        []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: `{}`}},
+					ReasoningDetails: nil,
+					Name:             "",
+					ToolCallID:       "",
+				},
+				{Role: loom.RoleTool, Parts: []loom.ContentPart{loom.TextPart("result")}, ToolCallID: "c1", ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""},
 			},
-			{Role: loom.RoleTool, Parts: []loom.ContentPart{loom.TextPart("result")}, ToolCallID: "c1", ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""},
-		},
-		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: "high"},
-		Tools:            nil,
-		ToolChoice:       nil,
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		Stop:             nil,
-		ResponseFormat:   "",
-		StructuredOutput: nil,
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: "high"},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := recorder.last(t)
+		assistant := body["messages"].([]any)[1].(map[string]any)
+		if assistant["reasoning"] != "the chain so far" {
+			t.Fatalf("assistant message = %#v", assistant)
+		}
+		// The other vendors' spelling is not this endpoint's.
+		if _, present := assistant["reasoning_content"]; present {
+			t.Fatalf("DeepSeek's field name leaked into an OpenRouter request: %#v", assistant)
+		}
+		// The request-level reasoning object is still there, and is a different thing: it asks
+		// for reasoning, while the message field hands the previous reasoning back.
+		if object, ok := body["reasoning"].(map[string]any); !ok || object["enabled"] != true {
+			t.Fatalf("request-level reasoning = %#v", body["reasoning"])
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := recorder.last(t)
-	assistant := body["messages"].([]any)[1].(map[string]any)
-	if assistant["reasoning"] != "the chain so far" {
-		t.Fatalf("assistant message = %#v", assistant)
-	}
-	// The other vendors' spelling is not this endpoint's.
-	if _, present := assistant["reasoning_content"]; present {
-		t.Fatalf("DeepSeek's field name leaked into an OpenRouter request: %#v", assistant)
-	}
-	// The request-level reasoning object is still there, and is a different thing: it asks
-	// for reasoning, while the message field hands the previous reasoning back.
-	if object, ok := body["reasoning"].(map[string]any); !ok || object["enabled"] != true {
-		t.Fatalf("request-level reasoning = %#v", body["reasoning"])
-	}
 }
 
 // The provider's own configuration is validated where it is built, not when a call fails.
@@ -521,29 +537,31 @@ func TestNewRejectsEmptyCredentials(t *testing.T) {
 func TestChatAndStreamReportUpstreamFailures(t *testing.T) {
 	t.Parallel()
 
-	model := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = fmt.Fprint(w, `{"error":{"message":"upstream is down"}}`)
+	synctest.Test(t, func(t *testing.T) {
+		model := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = fmt.Fprint(w, `{"error":{"message":"upstream is down"}}`)
+		})
+		request := loom.ChatRequest{
+			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+		}
+		if _, err := model.Chat(t.Context(), request); err == nil || !strings.Contains(err.Error(), "loom/openrouter: chat") {
+			t.Fatalf("chat error = %v", err)
+		}
+		if _, err := model.Stream(t.Context(), request); err == nil {
+			t.Fatal("stream must fail when the endpoint does")
+		}
 	})
-	request := loom.ChatRequest{
-		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
-		Tools:            nil,
-		ToolChoice:       nil,
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		Stop:             nil,
-		ResponseFormat:   "",
-		StructuredOutput: nil,
-	}
-	if _, err := model.Chat(t.Context(), request); err == nil || !strings.Contains(err.Error(), "loom/openrouter: chat") {
-		t.Fatalf("chat error = %v", err)
-	}
-	if _, err := model.Stream(t.Context(), request); err == nil {
-		t.Fatal("stream must fail when the endpoint does")
-	}
 }
 
 // A request the adapter cannot translate never reaches the endpoint: a model typo is refused
@@ -551,46 +569,48 @@ func TestChatAndStreamReportUpstreamFailures(t *testing.T) {
 func TestChatRefusesALocallyInvalidRequest(t *testing.T) {
 	t.Parallel()
 
-	calls := 0
-	model := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"model":"m","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`)
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		model := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"model":"m","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`)
+		})
+		_, err := model.Chat(t.Context(), loom.ChatRequest{
+			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}, {Role: loom.Role("assistent"), Parts: []loom.ContentPart{loom.TextPart("typo")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+		})
+		if err == nil || !strings.Contains(err.Error(), `unknown role "assistent"`) {
+			t.Fatalf("error = %v", err)
+		}
+		if calls != 0 {
+			t.Fatal("an untranslatable request reached the endpoint")
+		}
+		// The same request through Stream, which builds before it calls.
+		if _, streamErr := model.Stream(t.Context(), loom.ChatRequest{
+			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}, {Role: loom.Role("assistent"), Parts: []loom.ContentPart{loom.TextPart("typo")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+		}); streamErr == nil {
+			t.Fatal("stream must refuse an untranslatable request")
+		}
+		if calls != 0 {
+			t.Fatal("an untranslatable request reached the endpoint")
+		}
 	})
-	_, err := model.Chat(t.Context(), loom.ChatRequest{
-		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}, {Role: loom.Role("assistent"), Parts: []loom.ContentPart{loom.TextPart("typo")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
-		Tools:            nil,
-		ToolChoice:       nil,
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		Stop:             nil,
-		ResponseFormat:   "",
-		StructuredOutput: nil,
-	})
-	if err == nil || !strings.Contains(err.Error(), `unknown role "assistent"`) {
-		t.Fatalf("error = %v", err)
-	}
-	if calls != 0 {
-		t.Fatal("an untranslatable request reached the endpoint")
-	}
-	// The same request through Stream, which builds before it calls.
-	if _, streamErr := model.Stream(t.Context(), loom.ChatRequest{
-		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}, {Role: loom.Role("assistent"), Parts: []loom.ContentPart{loom.TextPart("typo")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
-		Tools:            nil,
-		ToolChoice:       nil,
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		Stop:             nil,
-		ResponseFormat:   "",
-		StructuredOutput: nil,
-	}); streamErr == nil {
-		t.Fatal("stream must refuse an untranslatable request")
-	}
-	if calls != 0 {
-		t.Fatal("an untranslatable request reached the endpoint")
-	}
 }

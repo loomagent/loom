@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/ark"
@@ -58,49 +59,56 @@ const completionBody = `{
 func TestChatMapsResponse(t *testing.T) {
 	t.Parallel()
 
-	m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, completionBody)
-	})
+	synctest.Test(t, func(t *testing.T) {
+		m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, completionBody)
+		})
 
-	resp, err := m.Chat(t.Context(), loom.ChatRequest{
-		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
-		Tools:            nil,
-		ToolChoice:       nil,
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		Stop:             nil,
-		ResponseFormat:   "",
-		StructuredOutput: nil,
+		resp, err := m.Chat(t.Context(), loom.ChatRequest{
+			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Content != "answer" || resp.ReasoningContent != "why" || resp.Model != "ep-2026" {
+			t.Fatalf("response = %+v", resp)
+		}
+		if resp.FinishReason != loom.FinishReasonToolCalls {
+			t.Fatalf("finish reason = %q", resp.FinishReason)
+		}
+		if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "c1" ||
+			resp.ToolCalls[0].Name != "lookup" || resp.ToolCalls[0].Arguments != `{"q":"x"}` {
+			t.Fatalf("tool calls = %+v", resp.ToolCalls)
+		}
+		usage := resp.Usage
+		if usage.PromptTokens != 3 || usage.CompletionTokens != 4 || usage.TotalTokens != 7 || usage.CachedTokens != 1 {
+			t.Fatalf("usage = %+v", usage)
+		}
+		if usage.ReasoningTokens != 2 || !usage.ReasoningTokensKnown {
+			t.Fatalf("reasoning evidence = %+v", usage)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.Content != "answer" || resp.ReasoningContent != "why" || resp.Model != "ep-2026" {
-		t.Fatalf("response = %+v", resp)
-	}
-	if resp.FinishReason != loom.FinishReasonToolCalls {
-		t.Fatalf("finish reason = %q", resp.FinishReason)
-	}
-	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "c1" ||
-		resp.ToolCalls[0].Name != "lookup" || resp.ToolCalls[0].Arguments != `{"q":"x"}` {
-		t.Fatalf("tool calls = %+v", resp.ToolCalls)
-	}
-	usage := resp.Usage
-	if usage.PromptTokens != 3 || usage.CompletionTokens != 4 || usage.TotalTokens != 7 || usage.CachedTokens != 1 {
-		t.Fatalf("usage = %+v", usage)
-	}
-	if usage.ReasoningTokens != 2 || !usage.ReasoningTokensKnown {
-		t.Fatalf("reasoning evidence = %+v", usage)
-	}
 }
 
 // What the endpoint actually receives: the tools with their parameter schema, the forced
 // tool choice, strict structured output, and the reasoning switch.
 func TestChatSendsDeclaredToolsAndStructuredOutput(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testChatSendsDeclaredToolsAndStructuredOutput)
+}
+
+func testChatSendsDeclaredToolsAndStructuredOutput(t *testing.T) {
+	t.Helper()
 
 	var sent map[string]any
 	m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +186,11 @@ func TestChatSendsDeclaredToolsAndStructuredOutput(t *testing.T) {
 // answer the unary path would have produced.
 func TestStreamMapsDeltas(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testStreamMapsDeltas)
+}
+
+func testStreamMapsDeltas(t *testing.T) {
+	t.Helper()
 
 	var sent map[string]any
 	m := testModel(t, func(w http.ResponseWriter, r *http.Request) {

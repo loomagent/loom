@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/ark"
@@ -114,137 +115,145 @@ func userRequest() loom.ChatRequest {
 func TestTranslateFinishReason(t *testing.T) {
 	t.Parallel()
 
-	for raw, want := range map[string]loom.FinishReason{
-		"stop":           loom.FinishReasonStop,
-		"length":         loom.FinishReasonLength,
-		"content_filter": loom.FinishReasonContentFilter,
-		"tool_calls":     loom.FinishReasonToolCalls,
-		"function_call":  loom.FinishReasonToolCalls,
-		"null":           "",
-		"":               "",
-		// An unrecognised value passes through rather than being dropped, so the caller
-		// still sees what the provider said.
-		"something_new": loom.FinishReason("something_new"),
-	} {
-		m, _ := wireModel(t, `{"model":"ep-test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"`+raw+`"}]}`)
-		resp, err := m.Chat(t.Context(), userRequest())
-		if err != nil {
-			t.Fatalf("finish reason %q: %v", raw, err)
+	synctest.Test(t, func(t *testing.T) {
+		for raw, want := range map[string]loom.FinishReason{
+			"stop":           loom.FinishReasonStop,
+			"length":         loom.FinishReasonLength,
+			"content_filter": loom.FinishReasonContentFilter,
+			"tool_calls":     loom.FinishReasonToolCalls,
+			"function_call":  loom.FinishReasonToolCalls,
+			"null":           "",
+			"":               "",
+			// An unrecognised value passes through rather than being dropped, so the caller
+			// still sees what the provider said.
+			"something_new": loom.FinishReason("something_new"),
+		} {
+			m, _ := wireModel(t, `{"model":"ep-test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"`+raw+`"}]}`)
+			resp, err := m.Chat(t.Context(), userRequest())
+			if err != nil {
+				t.Fatalf("finish reason %q: %v", raw, err)
+			}
+			if resp.FinishReason != want {
+				t.Errorf("finish reason %q mapped to %q, want %q", raw, resp.FinishReason, want)
+			}
 		}
-		if resp.FinishReason != want {
-			t.Errorf("finish reason %q mapped to %q, want %q", raw, resp.FinishReason, want)
-		}
-	}
+	})
 }
 
 func TestTranslateToolChoice(t *testing.T) {
 	t.Parallel()
 
-	send := func(t *testing.T, choice *loom.ToolChoice) map[string]any {
-		t.Helper()
-		m, recorder := wireModel(t, okReply)
-		req := userRequest()
-		req.Tools = []loom.ToolInfo{{Name: "lookup", Description: "Look up.", Parameters: nil, Billable: false, EndsToolPhase: false}}
-		req.ToolChoice = choice
-		if _, err := m.Chat(t.Context(), req); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		send := func(t *testing.T, choice *loom.ToolChoice) map[string]any {
+			t.Helper()
+			m, recorder := wireModel(t, okReply)
+			req := userRequest()
+			req.Tools = []loom.ToolInfo{{Name: "lookup", Description: "Look up.", Parameters: nil, Billable: false, EndsToolPhase: false}}
+			req.ToolChoice = choice
+			if _, err := m.Chat(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			return recorder.last(t)
 		}
-		return recorder.last(t)
-	}
-	if body := send(t, nil); body["tool_choice"] != nil {
-		t.Fatalf("nil tool choice sent %v", body["tool_choice"])
-	}
-	for _, tc := range []struct {
-		mode loom.ToolChoiceMode
-		want string
-	}{
-		{mode: loom.ToolChoiceAuto, want: "auto"},
-		{mode: loom.ToolChoiceNone, want: "none"},
-		{mode: loom.ToolChoiceRequired, want: "required"},
-	} {
-		if got := send(t, &loom.ToolChoice{Mode: tc.mode, Name: ""})["tool_choice"]; got != tc.want {
-			t.Errorf("mode %q sent %v, want %q", tc.mode, got, tc.want)
+		if body := send(t, nil); body["tool_choice"] != nil {
+			t.Fatalf("nil tool choice sent %v", body["tool_choice"])
 		}
-	}
-	specific := send(t, &loom.ToolChoice{Mode: loom.ToolChoiceSpecific, Name: "lookup"})["tool_choice"]
-	named, ok := specific.(map[string]any)
-	if !ok {
-		t.Fatalf("specific choice = %#v", specific)
-	}
-	function, ok := named["function"].(map[string]any)
-	if named["type"] != "function" || !ok || function["name"] != "lookup" {
-		t.Fatalf("specific choice = %#v", specific)
-	}
-	// An unknown mode is not sent at all, so the server default applies.
-	if got := send(t, &loom.ToolChoice{Mode: loom.ToolChoiceMode("unknown"), Name: ""})["tool_choice"]; got != nil {
-		t.Errorf("unknown mode sent %v", got)
-	}
+		for _, tc := range []struct {
+			mode loom.ToolChoiceMode
+			want string
+		}{
+			{mode: loom.ToolChoiceAuto, want: "auto"},
+			{mode: loom.ToolChoiceNone, want: "none"},
+			{mode: loom.ToolChoiceRequired, want: "required"},
+		} {
+			if got := send(t, &loom.ToolChoice{Mode: tc.mode, Name: ""})["tool_choice"]; got != tc.want {
+				t.Errorf("mode %q sent %v, want %q", tc.mode, got, tc.want)
+			}
+		}
+		specific := send(t, &loom.ToolChoice{Mode: loom.ToolChoiceSpecific, Name: "lookup"})["tool_choice"]
+		named, ok := specific.(map[string]any)
+		if !ok {
+			t.Fatalf("specific choice = %#v", specific)
+		}
+		function, ok := named["function"].(map[string]any)
+		if named["type"] != "function" || !ok || function["name"] != "lookup" {
+			t.Fatalf("specific choice = %#v", specific)
+		}
+		// An unknown mode is not sent at all, so the server default applies.
+		if got := send(t, &loom.ToolChoice{Mode: loom.ToolChoiceMode("unknown"), Name: ""})["tool_choice"]; got != nil {
+			t.Errorf("unknown mode sent %v", got)
+		}
+	})
 }
 
 func TestTranslateRole(t *testing.T) {
 	t.Parallel()
 
-	m, recorder := wireModel(t, okReply)
-	req := userRequest()
-	req.Messages = []loom.Message{
-		{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart("rules")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
-		{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
-		{Role: loom.RoleAssistant, ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: "{}"}}, Parts: nil, ReasoningContent: "", ReasoningDetails: nil, Name: "", ToolCallID: ""},
-		{Role: loom.RoleTool, Parts: []loom.ContentPart{loom.TextPart("result")}, ToolCallID: "c1", ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""},
-		{Role: loom.Role("custom"), Parts: []loom.ContentPart{loom.TextPart("other")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
-	}
-	if _, err := m.Chat(t.Context(), req); err != nil {
-		t.Fatal(err)
-	}
-	messages, _ := recorder.last(t)["messages"].([]any)
-	var roles []string
-	for _, message := range messages {
-		object, _ := message.(map[string]any)
-		role, _ := object["role"].(string)
-		roles = append(roles, role)
-	}
-	if want := []string{"system", "user", "assistant", "tool", "custom"}; !reflect.DeepEqual(roles, want) {
-		t.Fatalf("roles = %v, want %v", roles, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		m, recorder := wireModel(t, okReply)
+		req := userRequest()
+		req.Messages = []loom.Message{
+			{Role: loom.RoleSystem, Parts: []loom.ContentPart{loom.TextPart("rules")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+			{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+			{Role: loom.RoleAssistant, ToolCalls: []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: "{}"}}, Parts: nil, ReasoningContent: "", ReasoningDetails: nil, Name: "", ToolCallID: ""},
+			{Role: loom.RoleTool, Parts: []loom.ContentPart{loom.TextPart("result")}, ToolCallID: "c1", ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""},
+			{Role: loom.Role("custom"), Parts: []loom.ContentPart{loom.TextPart("other")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+		}
+		if _, err := m.Chat(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		messages, _ := recorder.last(t)["messages"].([]any)
+		var roles []string
+		for _, message := range messages {
+			object, _ := message.(map[string]any)
+			role, _ := object["role"].(string)
+			roles = append(roles, role)
+		}
+		if want := []string{"system", "user", "assistant", "tool", "custom"}; !reflect.DeepEqual(roles, want) {
+			t.Fatalf("roles = %v, want %v", roles, want)
+		}
+	})
 }
 
 func TestTranslateTools(t *testing.T) {
 	t.Parallel()
 
-	m, recorder := wireModel(t, okReply)
-	req := userRequest()
-	req.Tools = []loom.ToolInfo{
-		{
-			Name:          "search",
-			Description:   "Search.",
-			Parameters:    &loom.Schema{Type: "object", Properties: map[string]*loom.Schema{"q": {Type: "string", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}}, ID: "", Schema: "", PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
-			Billable:      false,
-			EndsToolPhase: false,
-		},
-		{Name: "plain", Description: "No parameters.", Parameters: nil, Billable: false, EndsToolPhase: false},
-	}
-	if _, err := m.Chat(t.Context(), req); err != nil {
-		t.Fatal(err)
-	}
-	tools, _ := recorder.last(t)["tools"].([]any)
-	if len(tools) != 2 {
-		t.Fatalf("tools = %#v, want 2", tools)
-	}
-	search, _ := tools[0].(map[string]any)
-	function, _ := search["function"].(map[string]any)
-	if search["type"] != "function" || function["name"] != "search" {
-		t.Fatalf("tool = %#v", tools[0])
-	}
-	parameters, _ := function["parameters"].(map[string]any)
-	properties, _ := parameters["properties"].(map[string]any)
-	if _, ok := properties["q"]; !ok {
-		t.Fatalf("parameter schema was dropped: %#v", function["parameters"])
-	}
-	plain, _ := tools[1].(map[string]any)
-	plainFunction, _ := plain["function"].(map[string]any)
-	if parameters, ok := plainFunction["parameters"]; ok && parameters != nil {
-		t.Fatalf("a tool without parameters carries %#v", parameters)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		m, recorder := wireModel(t, okReply)
+		req := userRequest()
+		req.Tools = []loom.ToolInfo{
+			{
+				Name:          "search",
+				Description:   "Search.",
+				Parameters:    &loom.Schema{Type: "object", Properties: map[string]*loom.Schema{"q": {Type: "string", ID: "", Schema: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil}}, ID: "", Schema: "", PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Enum: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
+				Billable:      false,
+				EndsToolPhase: false,
+			},
+			{Name: "plain", Description: "No parameters.", Parameters: nil, Billable: false, EndsToolPhase: false},
+		}
+		if _, err := m.Chat(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		tools, _ := recorder.last(t)["tools"].([]any)
+		if len(tools) != 2 {
+			t.Fatalf("tools = %#v, want 2", tools)
+		}
+		search, _ := tools[0].(map[string]any)
+		function, _ := search["function"].(map[string]any)
+		if search["type"] != "function" || function["name"] != "search" {
+			t.Fatalf("tool = %#v", tools[0])
+		}
+		parameters, _ := function["parameters"].(map[string]any)
+		properties, _ := parameters["properties"].(map[string]any)
+		if _, ok := properties["q"]; !ok {
+			t.Fatalf("parameter schema was dropped: %#v", function["parameters"])
+		}
+		plain, _ := tools[1].(map[string]any)
+		plainFunction, _ := plain["function"].(map[string]any)
+		if parameters, ok := plainFunction["parameters"]; ok && parameters != nil {
+			t.Fatalf("a tool without parameters carries %#v", parameters)
+		}
+	})
 }
 
 // A schema that cannot be serialized must fail the request. Advertising the tool without
@@ -253,56 +262,65 @@ func TestTranslateTools(t *testing.T) {
 func TestTranslateToolsRejectsUnserializableSchema(t *testing.T) {
 	t.Parallel()
 
-	m, recorder := wireModel(t, okReply)
-	req := userRequest()
-	req.Tools = []loom.ToolInfo{{
-		Name:          "broken",
-		Description:   "",
-		Parameters:    &loom.Schema{Enum: []any{make(chan int)}, ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
-		Billable:      false,
-		EndsToolPhase: false,
-	}}
-	_, err := m.Chat(t.Context(), req)
-	if err == nil {
-		t.Fatal("an unserializable schema must fail")
-	}
-	if !strings.Contains(err.Error(), "broken") {
-		t.Fatalf("error does not name the tool: %v", err)
-	}
-	if recorder.count() != 0 {
-		t.Fatalf("a failed request reached the endpoint %d times", recorder.count())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		m, recorder := wireModel(t, okReply)
+		req := userRequest()
+		req.Tools = []loom.ToolInfo{{
+			Name:          "broken",
+			Description:   "",
+			Parameters:    &loom.Schema{Enum: []any{make(chan int)}, ID: "", Schema: "", Type: "", Properties: nil, PropertyOrder: nil, Required: nil, AdditionalProperties: nil, Items: nil, AllOf: nil, Const: nil, Format: "", Pattern: "", Minimum: nil, Maximum: nil, ExclusiveMinimum: nil, ExclusiveMaximum: nil, MinLength: nil, MaxLength: nil, MinItems: nil, MaxItems: nil, UniqueItems: false, Description: "", Examples: nil},
+			Billable:      false,
+			EndsToolPhase: false,
+		}}
+		_, err := m.Chat(t.Context(), req)
+		if err == nil {
+			t.Fatal("an unserializable schema must fail")
+		}
+		if !strings.Contains(err.Error(), "broken") {
+			t.Fatalf("error does not name the tool: %v", err)
+		}
+		if recorder.count() != 0 {
+			t.Fatalf("a failed request reached the endpoint %d times", recorder.count())
+		}
+	})
 }
 
 func TestTranslateToolCalls(t *testing.T) {
 	t.Parallel()
 
-	m, _ := wireModel(t, `{"model":"ep-test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
-	resp, err := m.Chat(t.Context(), userRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.ToolCalls != nil {
-		t.Fatalf("no calls mapped to %+v", resp.ToolCalls)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		m, _ := wireModel(t, `{"model":"ep-test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+		resp, err := m.Chat(t.Context(), userRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.ToolCalls != nil {
+			t.Fatalf("no calls mapped to %+v", resp.ToolCalls)
+		}
 
-	m, _ = wireModel(t, `{"model":"ep-test","choices":[{"index":0,"message":{"role":"assistant","content":"",
+		m, _ = wireModel(t, `{"model":"ep-test","choices":[{"index":0,"message":{"role":"assistant","content":"",
 		"tool_calls":[null,{"id":"c1","type":"function","function":{"name":"search","arguments":"{\"q\":\"x\"}"}}]},
 		"finish_reason":"tool_calls"}]}`)
-	resp, err = m.Chat(t.Context(), userRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resp.ToolCalls) != 1 {
-		t.Fatalf("calls = %+v, want only the real one", resp.ToolCalls)
-	}
-	if got := resp.ToolCalls[0]; got.ID != "c1" || got.Name != "search" || got.Arguments != `{"q":"x"}` {
-		t.Fatalf("call = %+v", got)
-	}
+		resp, err = m.Chat(t.Context(), userRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.ToolCalls) != 1 {
+			t.Fatalf("calls = %+v, want only the real one", resp.ToolCalls)
+		}
+		if got := resp.ToolCalls[0]; got.ID != "c1" || got.Name != "search" || got.Arguments != `{"q":"x"}` {
+			t.Fatalf("call = %+v", got)
+		}
+	})
 }
 
 func TestTranslateToolCallDeltas(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testTranslateToolCallDeltas)
+}
+
+func testTranslateToolCallDeltas(t *testing.T) {
+	t.Helper()
 
 	m, _ := wireModel(t, "data: {\"model\":\"ep-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"}}]}\n\n"+
 		"data: {\"model\":\"ep-test\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[null,"+
@@ -357,14 +375,16 @@ func TestContentString(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			m, _ := wireModel(t, `{"model":"ep-test","choices":[{"index":0,"message":{"role":"assistant","content":`+tc.content+`},"finish_reason":"stop"}]}`)
-			resp, err := m.Chat(t.Context(), userRequest())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if resp.Content != tc.want {
-				t.Fatalf("content = %q, want %q", resp.Content, tc.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				m, _ := wireModel(t, `{"model":"ep-test","choices":[{"index":0,"message":{"role":"assistant","content":`+tc.content+`},"finish_reason":"stop"}]}`)
+				resp, err := m.Chat(t.Context(), userRequest())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if resp.Content != tc.want {
+					t.Fatalf("content = %q, want %q", resp.Content, tc.want)
+				}
+			})
 		})
 	}
 }
@@ -398,19 +418,21 @@ func TestApplyResponseFormat(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			m, recorder := wireModel(t, okReply)
-			req := userRequest()
-			req.StructuredOutput = tt.structured
-			req.ResponseFormat = tt.format
-			_, err := m.Chat(t.Context(), req)
-			if tt.wantErr != "" {
-				assertResponseFormatRejected(t, recorder, err, tt.wantErr)
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			assertResponseFormatSent(t, recorder, tt.want)
+			synctest.Test(t, func(t *testing.T) {
+				m, recorder := wireModel(t, okReply)
+				req := userRequest()
+				req.StructuredOutput = tt.structured
+				req.ResponseFormat = tt.format
+				_, err := m.Chat(t.Context(), req)
+				if tt.wantErr != "" {
+					assertResponseFormatRejected(t, recorder, err, tt.wantErr)
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertResponseFormatSent(t, recorder, tt.want)
+			})
 		})
 	}
 }
@@ -450,6 +472,11 @@ func assertResponseFormatSent(t *testing.T, recorder *wireRecorder, want string)
 
 func TestTranslateMessages(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testTranslateMessages)
+}
+
+func testTranslateMessages(t *testing.T) {
+	t.Helper()
 
 	m, recorder := wireModel(t, okReply)
 	req := userRequest()
@@ -517,6 +544,11 @@ func TestTranslateMessages(t *testing.T) {
 // image's detail is sent only when the caller set one, so the endpoint keeps its default.
 func TestTranslateMessagesMultimodal(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testTranslateMessagesMultimodal)
+}
+
+func testTranslateMessagesMultimodal(t *testing.T) {
+	t.Helper()
 
 	const cat = "https://example.com/cat.png"
 	m, recorder := wireModelWithCapabilities(t, okReply, &loom.ModelCapabilities{Vision: true, StructuredOutput: "", Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0})
@@ -589,14 +621,16 @@ func TestTranslateUsage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			m, _ := wireModel(t, `{"model":"ep-test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]`+tc.usage+`}`)
-			resp, err := m.Chat(t.Context(), userRequest())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if resp.Usage.ReasoningTokens != tc.reasoning || resp.Usage.ReasoningTokensKnown != tc.known {
-				t.Fatalf("usage = %+v", resp.Usage)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				m, _ := wireModel(t, `{"model":"ep-test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]`+tc.usage+`}`)
+				resp, err := m.Chat(t.Context(), userRequest())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if resp.Usage.ReasoningTokens != tc.reasoning || resp.Usage.ReasoningTokensKnown != tc.known {
+					t.Fatalf("usage = %+v", resp.Usage)
+				}
+			})
 		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/loomagent/loom"
@@ -23,38 +24,45 @@ func TestModelInfoSurvivesFactoryAndPhysicalRetries(t *testing.T) {
 			t.Run(string(provider)+map[bool]string{false: "/chat", true: "/stream"}[streaming], func(t *testing.T) {
 				t.Parallel()
 
-				var requests atomic.Int64
-				server := httptest.NewTestServer(t, modelInfoRetryHandler(t, streaming, &requests))
-				ref := loom.ModelRef{InstanceID: "instance-A", SnapshotID: "snapshot-A"}
-				limiter := &recordingLimiter{acquired: nil, finished: nil}
-				policy := &loom.RetryConfig{MaxRetries: 1, InitialBackoff: time.Nanosecond, MaxBackoff: time.Nanosecond, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "wrong-input", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}, Mode: "", RateLimitMaxElapsed: 0, PerCallTimeout: 0, AttemptLimiter: nil}
-				cfg := modelfactory.Config{Provider: provider, Ref: ref, APIKey: "fixture-key", Model: "alias", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: policy, AttemptLimiter: limiter, QuotaKey: "private-quota", Capabilities: nil, RequestHeaders: nil, QuotaLabel: ""}
-				loader := &stubLoader{cfg: cfg, err: nil, gotID: ""}
-				model, err := (modelfactory.Factory{Loader: loader}).Build(t.Context(), "host-config-key")
-				if err != nil {
-					t.Fatal(err)
-				}
-				want := loom.ModelInfo{Ref: ref, Provider: string(provider), RequestModel: "alias"}
-				cfg.Ref.SnapshotID = "new-config"
-				returned := loom.DescribeModel(model)
-				returned.Ref.SnapshotID = "edited-return"
-				if loom.DescribeModel(model) != want {
-					t.Fatal("construction metadata was mutable")
-				}
-				req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hello")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
-				if streaming {
-					assertModelInfoStream(t, model, req)
-				} else {
-					assertModelInfoChat(t, model, req)
-				}
-				assertModelInfoAttempts(t, &requests, limiter, want)
-				if policy.AttemptMeta.ModelInfo.Ref.InstanceID != "wrong-input" {
-					t.Fatal("construction mutated caller retry policy")
-				}
-				t.Logf("attempts=2 target=%+v response=provider-revision", want)
+				synctest.Test(t, func(t *testing.T) {
+					assertModelInfoSurvivesRetries(t, provider, streaming)
+				})
 			})
 		}
 	}
+}
+
+func assertModelInfoSurvivesRetries(t *testing.T, provider modelfactory.Provider, streaming bool) {
+	t.Helper()
+	var requests atomic.Int64
+	server := httptest.NewTestServer(t, modelInfoRetryHandler(t, streaming, &requests))
+	ref := loom.ModelRef{InstanceID: "instance-A", SnapshotID: "snapshot-A"}
+	limiter := &recordingLimiter{acquired: nil, finished: nil}
+	policy := &loom.RetryConfig{MaxRetries: 1, InitialBackoff: time.Nanosecond, MaxBackoff: time.Nanosecond, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "wrong-input", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}, Mode: "", RateLimitMaxElapsed: 0, PerCallTimeout: 0, AttemptLimiter: nil}
+	cfg := modelfactory.Config{Provider: provider, Ref: ref, APIKey: "fixture-key", Model: "alias", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: policy, AttemptLimiter: limiter, QuotaKey: "private-quota", Capabilities: nil, RequestHeaders: nil, QuotaLabel: ""}
+	loader := &stubLoader{cfg: cfg, err: nil, gotID: ""}
+	model, err := (modelfactory.Factory{Loader: loader}).Build(t.Context(), "host-config-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := loom.ModelInfo{Ref: ref, Provider: string(provider), RequestModel: "alias"}
+	cfg.Ref.SnapshotID = "new-config"
+	returned := loom.DescribeModel(model)
+	returned.Ref.SnapshotID = "edited-return"
+	if loom.DescribeModel(model) != want {
+		t.Fatal("construction metadata was mutable")
+	}
+	req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hello")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
+	if streaming {
+		assertModelInfoStream(t, model, req)
+	} else {
+		assertModelInfoChat(t, model, req)
+	}
+	assertModelInfoAttempts(t, &requests, limiter, want)
+	if policy.AttemptMeta.ModelInfo.Ref.InstanceID != "wrong-input" {
+		t.Fatal("construction mutated caller retry policy")
+	}
+	t.Logf("attempts=2 target=%+v response=provider-revision", want)
 }
 
 // modelInfoRetryHandler fails the first physical attempt and answers the next one.
@@ -179,29 +187,31 @@ func TestModelInfoDisabledRetriesAdmitOnlyOnePhysicalRequest(t *testing.T) {
 		t.Run(map[bool]string{false: "chat", true: "stream"}[streaming], func(t *testing.T) {
 			t.Parallel()
 
-			var requests atomic.Int64
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				requests.Add(1)
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = io.WriteString(w, `{"error":{"message":"down"}}`)
-			}))
-			limiter := &recordingLimiter{acquired: nil, finished: nil}
-			model, err := modelfactory.Build(modelfactory.Config{Provider: modelfactory.ProviderArk, Ref: loom.ModelRef{InstanceID: "account:alias", SnapshotID: "snapshot"}, APIKey: "fixture", Model: "alias", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, AttemptLimiter: limiter, QuotaKey: "quota", Capabilities: nil, RequestHeaders: nil, QuotaLabel: ""})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("question")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
-			if streaming {
-				_, err = model.Stream(t.Context(), req)
-			} else {
-				_, err = model.Chat(t.Context(), req)
-			}
-			if err == nil || requests.Load() != 1 || len(limiter.acquired) != 1 || len(limiter.finished) != 1 || limiter.finished[0].Success {
-				t.Fatalf("disabled retry bypassed admission: err=%v requests=%d acquired=%d finished=%d", err, requests.Load(), len(limiter.acquired), len(limiter.finished))
-			}
-			if limiter.acquired[0].ModelInfo != loom.DescribeModel(model) {
-				t.Fatal("failed request lost its model binding")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				var requests atomic.Int64
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					requests.Add(1)
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, `{"error":{"message":"down"}}`)
+				}))
+				limiter := &recordingLimiter{acquired: nil, finished: nil}
+				model, err := modelfactory.Build(modelfactory.Config{Provider: modelfactory.ProviderArk, Ref: loom.ModelRef{InstanceID: "account:alias", SnapshotID: "snapshot"}, APIKey: "fixture", Model: "alias", BaseURL: "https://example.com", HTTPClient: server.Client(), Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, AttemptLimiter: limiter, QuotaKey: "quota", Capabilities: nil, RequestHeaders: nil, QuotaLabel: ""})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("question")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
+				if streaming {
+					_, err = model.Stream(t.Context(), req)
+				} else {
+					_, err = model.Chat(t.Context(), req)
+				}
+				if err == nil || requests.Load() != 1 || len(limiter.acquired) != 1 || len(limiter.finished) != 1 || limiter.finished[0].Success {
+					t.Fatalf("disabled retry bypassed admission: err=%v requests=%d acquired=%d finished=%d", err, requests.Load(), len(limiter.acquired), len(limiter.finished))
+				}
+				if limiter.acquired[0].ModelInfo != loom.DescribeModel(model) {
+					t.Fatal("failed request lost its model binding")
+				}
+			})
 		})
 	}
 }

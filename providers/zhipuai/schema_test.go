@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/zhipuai"
@@ -35,22 +36,24 @@ func TestJSONSchemaTransport(t *testing.T) {
 			t.Run(fmt.Sprintf("stream=%t/declared=%s", stream, declared), func(t *testing.T) {
 				t.Parallel()
 
-				req := schemaRequest(t)
-				// Streaming tool setup reassigns provider extras; it must preserve
-				// the schema and explicit reasoning controls as well.
-				req.Tools = []loom.ToolInfo{{Name: "lookup", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}
-				wantSchema := schemaAsJSONValue(t, req.StructuredOutput.Schema)
-				var calls atomic.Int32
-				m := testModelWithCapabilities(t, &loom.ModelCapabilities{StructuredOutput: declared, Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, schemaTransportHandler(t, &calls, wantSchema, stream))
-				var content string
-				if stream {
-					content = streamSchemaContent(t, m, req)
-				} else {
-					content = chatSchemaContent(t, m, req)
-				}
-				if content != `{"answer":7,"tags":["a"]}` || calls.Load() != 1 {
-					t.Fatalf("content=%s calls=%d", content, calls.Load())
-				}
+				synctest.Test(t, func(t *testing.T) {
+					req := schemaRequest(t)
+					// Streaming tool setup reassigns provider extras; it must preserve
+					// the schema and explicit reasoning controls as well.
+					req.Tools = []loom.ToolInfo{{Name: "lookup", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}
+					wantSchema := schemaAsJSONValue(t, req.StructuredOutput.Schema)
+					var calls atomic.Int32
+					m := testModelWithCapabilities(t, &loom.ModelCapabilities{StructuredOutput: declared, Reasoning: "", ReasoningEfforts: nil, ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}, schemaTransportHandler(t, &calls, wantSchema, stream))
+					var content string
+					if stream {
+						content = streamSchemaContent(t, m, req)
+					} else {
+						content = chatSchemaContent(t, m, req)
+					}
+					if content != `{"answer":7,"tags":["a"]}` || calls.Load() != 1 {
+						t.Fatalf("content=%s calls=%d", content, calls.Load())
+					}
+				})
 			})
 		}
 	}
@@ -167,27 +170,34 @@ func TestJSONSchemaLocalValidationAndBusinessGates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var calls atomic.Int32
-			m := testModelWithCapabilities(t, &tc.caps, func(http.ResponseWriter, *http.Request) { calls.Add(1) })
-			req := schemaRequest(t)
-			if tc.mutate != nil {
-				tc.mutate(&req)
-			}
-			for _, stream := range []bool{false, true} {
-				var err error
-				if stream {
-					_, err = m.Stream(t.Context(), req)
-				} else {
-					_, err = m.Chat(t.Context(), req)
-				}
-				if _, ok := errors.AsType[*loom.RequestValidationError](err); !ok {
-					t.Fatalf("stream=%t expected typed local validation error, got %v", stream, err)
-				}
-			}
-			if calls.Load() != 0 {
-				t.Fatalf("invalid requests sent: %d", calls.Load())
-			}
+			synctest.Test(t, func(t *testing.T) {
+				assertJSONSchemaLocalRejection(t, &tc.caps, tc.mutate)
+			})
 		})
+	}
+}
+
+func assertJSONSchemaLocalRejection(t *testing.T, caps *loom.ModelCapabilities, mutate func(*loom.ChatRequest)) {
+	t.Helper()
+	var calls atomic.Int32
+	m := testModelWithCapabilities(t, caps, func(http.ResponseWriter, *http.Request) { calls.Add(1) })
+	req := schemaRequest(t)
+	if mutate != nil {
+		mutate(&req)
+	}
+	for _, stream := range []bool{false, true} {
+		var err error
+		if stream {
+			_, err = m.Stream(t.Context(), req)
+		} else {
+			_, err = m.Chat(t.Context(), req)
+		}
+		if _, ok := errors.AsType[*loom.RequestValidationError](err); !ok {
+			t.Fatalf("stream=%t expected typed local validation error, got %v", stream, err)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("invalid requests sent: %d", calls.Load())
 	}
 }
 
@@ -198,25 +208,27 @@ func TestJSONSchemaUpstreamRejectionIsNotLocal(t *testing.T) {
 		t.Run(strconv.FormatBool(stream), func(t *testing.T) {
 			t.Parallel()
 
-			var calls atomic.Int32
-			m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				readRequest(t, r)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusBadRequest)
-				fmt.Fprint(w, `{"error":{"code":"1210","message":"response_format json_schema is unsupported"}}`)
+			synctest.Test(t, func(t *testing.T) {
+				var calls atomic.Int32
+				m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					readRequest(t, r)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"error":{"code":"1210","message":"response_format json_schema is unsupported"}}`)
+				})
+				var err error
+				if stream {
+					_, err = m.Stream(t.Context(), schemaRequest(t))
+				} else {
+					_, err = m.Chat(t.Context(), schemaRequest(t))
+				}
+				var api *zhipuai.APIError
+				var local *loom.RequestValidationError
+				if !errors.As(err, &api) || errors.As(err, &local) || api.StatusCode != http.StatusBadRequest || api.Code != "1210" || calls.Load() != 1 {
+					t.Fatalf("calls=%d error=%v", calls.Load(), err)
+				}
 			})
-			var err error
-			if stream {
-				_, err = m.Stream(t.Context(), schemaRequest(t))
-			} else {
-				_, err = m.Chat(t.Context(), schemaRequest(t))
-			}
-			var api *zhipuai.APIError
-			var local *loom.RequestValidationError
-			if !errors.As(err, &api) || errors.As(err, &local) || api.StatusCode != http.StatusBadRequest || api.Code != "1210" || calls.Load() != 1 {
-				t.Fatalf("calls=%d error=%v", calls.Load(), err)
-			}
 		})
 	}
 }

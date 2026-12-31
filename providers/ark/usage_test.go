@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/ark"
@@ -35,20 +36,22 @@ func TestUsagePresenceOnWire(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(fmt.Sprintf("%s/stream=%v", tc.name, stream), func(t *testing.T) {
 				t.Parallel()
-				server := httptest.NewTestServer(t, usagePresenceHandler(t, stream, tc.usage))
-				client := server.Client()
-				m, err := ark.New(ark.Config{APIKey: "test", BaseURL: server.URL, ModelName: "ark-future", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Capabilities: nil, RequestHeaders: nil, HTTPClient: client})
-				if err != nil {
-					t.Fatal(err)
-				}
-				req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hello")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
-				var got loom.Usage
-				if stream {
-					got = streamedUsage(t, m, req)
-				} else {
-					got = chatUsage(t, m, req)
-				}
-				assertUsagePresence(t, tc, got)
+				synctest.Test(t, func(t *testing.T) {
+					server := httptest.NewTestServer(t, usagePresenceHandler(t, stream, tc.usage))
+					client := server.Client()
+					m, err := ark.New(ark.Config{APIKey: "test", BaseURL: server.URL, ModelName: "ark-future", Retry: &loom.RetryConfig{Mode: loom.RetryModeDisabled, MaxRetries: 0, RateLimitMaxElapsed: 0, InitialBackoff: 0, MaxBackoff: 0, PerCallTimeout: 0, AttemptLimiter: nil, AttemptMeta: loom.AttemptMeta{ModelInfo: loom.ModelInfo{Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Provider: "", RequestModel: ""}, QuotaKey: "", QuotaLabel: "", Model: ""}}, Ref: loom.ModelRef{InstanceID: "", SnapshotID: ""}, Capabilities: nil, RequestHeaders: nil, HTTPClient: client})
+					if err != nil {
+						t.Fatal(err)
+					}
+					req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hello")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
+					var got loom.Usage
+					if stream {
+						got = streamedUsage(t, m, req)
+					} else {
+						got = chatUsage(t, m, req)
+					}
+					assertUsagePresence(t, tc, got)
+				})
 			})
 		}
 	}

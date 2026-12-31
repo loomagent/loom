@@ -250,28 +250,30 @@ func TestIsServiceUnavailable(t *testing.T) {
 func TestTranslateFinishReason(t *testing.T) {
 	t.Parallel()
 
-	for raw, want := range map[string]loom.FinishReason{
-		"stop":                         loom.FinishReasonStop,
-		"length":                       loom.FinishReasonLength,
-		"content_filter":               loom.FinishReasonContentFilter,
-		"tool_calls":                   loom.FinishReasonToolCalls,
-		"function_call":                loom.FinishReasonToolCalls,
-		"insufficient_system_resource": loom.FinishReasonError,
-		"":                             "",
-		"something_new":                loom.FinishReason("something_new"),
-	} {
-		model := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"model":"deepseek-chat","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"` + raw + `"}]}`))
-		})
-		response, err := model.Chat(t.Context(), userRequest())
-		if err != nil {
-			t.Fatalf("finish reason %q: %v", raw, err)
+	synctest.Test(t, func(t *testing.T) {
+		for raw, want := range map[string]loom.FinishReason{
+			"stop":                         loom.FinishReasonStop,
+			"length":                       loom.FinishReasonLength,
+			"content_filter":               loom.FinishReasonContentFilter,
+			"tool_calls":                   loom.FinishReasonToolCalls,
+			"function_call":                loom.FinishReasonToolCalls,
+			"insufficient_system_resource": loom.FinishReasonError,
+			"":                             "",
+			"something_new":                loom.FinishReason("something_new"),
+		} {
+			model := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"model":"deepseek-chat","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"` + raw + `"}]}`))
+			})
+			response, err := model.Chat(t.Context(), userRequest())
+			if err != nil {
+				t.Fatalf("finish reason %q: %v", raw, err)
+			}
+			if response.FinishReason != want {
+				t.Errorf("finish reason %q mapped to %q, want %q", raw, response.FinishReason, want)
+			}
 		}
-		if response.FinishReason != want {
-			t.Errorf("finish reason %q mapped to %q, want %q", raw, response.FinishReason, want)
-		}
-	}
+	})
 }
 
 // wireRecorder keeps every request body the fake endpoint received, decoded.
@@ -340,37 +342,51 @@ func TestBuildRequestBranches(t *testing.T) {
 
 	t.Run("roles", func(t *testing.T) {
 		t.Parallel()
-		assertBuildRoles(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			assertBuildRoles(t, reasoning)
+		})
 	})
 
 	t.Run("stop sequences", func(t *testing.T) {
 		t.Parallel()
-		assertBuildStopSequences(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			assertBuildStopSequences(t, reasoning)
+		})
 	})
 
 	t.Run("tool choice", func(t *testing.T) {
 		t.Parallel()
-		assertBuildToolChoice(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			assertBuildToolChoice(t, reasoning)
+		})
 	})
 
 	t.Run("response format", func(t *testing.T) {
 		t.Parallel()
-		assertBuildResponseFormat(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			assertBuildResponseFormat(t, reasoning)
+		})
 	})
 
 	t.Run("rejected modes", func(t *testing.T) {
 		t.Parallel()
-		assertBuildRejectedModes(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			assertBuildRejectedModes(t, reasoning)
+		})
 	})
 
 	t.Run("unknown role is refused", func(t *testing.T) {
 		t.Parallel()
-		assertBuildRefusesUnknownRole(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			assertBuildRefusesUnknownRole(t, reasoning)
+		})
 	})
 
 	t.Run("optional fields", func(t *testing.T) {
 		t.Parallel()
-		assertBuildOptionalFields(t, reasoning)
+		synctest.Test(t, func(t *testing.T) {
+			assertBuildOptionalFields(t, reasoning)
+		})
 	})
 }
 
@@ -615,32 +631,34 @@ func TestChatReadsReasoningContentOnlyFromAString(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			reasoning := ""
-			if testCase.payload != "" {
-				reasoning = `,"reasoning_content":` + testCase.payload
-			}
-			model := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"model":"deepseek-chat","choices":[{"message":{"content":"answer"` + reasoning + `},"finish_reason":"stop"}]}`))
+			synctest.Test(t, func(t *testing.T) {
+				reasoning := ""
+				if testCase.payload != "" {
+					reasoning = `,"reasoning_content":` + testCase.payload
+				}
+				model := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"model":"deepseek-chat","choices":[{"message":{"content":"answer"` + reasoning + `},"finish_reason":"stop"}]}`))
+				})
+				response, err := model.Chat(t.Context(), loom.ChatRequest{
+					Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+					Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+					Tools:            nil,
+					ToolChoice:       nil,
+					Temperature:      nil,
+					TopP:             nil,
+					MaxTokens:        nil,
+					Stop:             nil,
+					ResponseFormat:   "",
+					StructuredOutput: nil,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if response.ReasoningContent != testCase.want || response.Content != "answer" {
+					t.Fatalf("response = %+v, want reasoning %q", response, testCase.want)
+				}
 			})
-			response, err := model.Chat(t.Context(), loom.ChatRequest{
-				Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-				Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
-				Tools:            nil,
-				ToolChoice:       nil,
-				Temperature:      nil,
-				TopP:             nil,
-				MaxTokens:        nil,
-				Stop:             nil,
-				ResponseFormat:   "",
-				StructuredOutput: nil,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if response.ReasoningContent != testCase.want || response.Content != "answer" {
-				t.Fatalf("response = %+v, want reasoning %q", response, testCase.want)
-			}
 		})
 	}
 }
@@ -651,37 +669,39 @@ func TestChatReadsReasoningContentOnlyFromAString(t *testing.T) {
 func TestBuildRequestCarriesReasoningBack(t *testing.T) {
 	t.Parallel()
 
-	model, recorder := recordingModel(t, "deepseek-reasoner")
-	_, err := model.Chat(t.Context(), loom.ChatRequest{
-		Messages: []loom.Message{
-			{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
-			{
-				Role:             loom.RoleAssistant,
-				Parts:            []loom.ContentPart{loom.TextPart("calling")},
-				ReasoningContent: "the reasoning that must come back",
-				ToolCalls:        []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: `{}`}},
-				ReasoningDetails: nil,
-				Name:             "",
-				ToolCallID:       "",
+	synctest.Test(t, func(t *testing.T) {
+		model, recorder := recordingModel(t, "deepseek-reasoner")
+		_, err := model.Chat(t.Context(), loom.ChatRequest{
+			Messages: []loom.Message{
+				{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""},
+				{
+					Role:             loom.RoleAssistant,
+					Parts:            []loom.ContentPart{loom.TextPart("calling")},
+					ReasoningContent: "the reasoning that must come back",
+					ToolCalls:        []loom.ToolCall{{ID: "c1", Name: "lookup", Arguments: `{}`}},
+					ReasoningDetails: nil,
+					Name:             "",
+					ToolCallID:       "",
+				},
+				{Role: loom.RoleTool, Parts: []loom.ContentPart{loom.TextPart("result")}, ToolCallID: "c1", ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""},
 			},
-			{Role: loom.RoleTool, Parts: []loom.ContentPart{loom.TextPart("result")}, ToolCallID: "c1", ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""},
-		},
-		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: ""},
-		Tools:            nil,
-		ToolChoice:       nil,
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		Stop:             nil,
-		ResponseFormat:   "",
-		StructuredOutput: nil,
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: ""},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := recorder.last(t)
+		assistant := body["messages"].([]any)[1].(map[string]any)
+		if assistant["reasoning_content"] != "the reasoning that must come back" {
+			t.Fatalf("assistant message = %#v", assistant)
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := recorder.last(t)
-	assistant := body["messages"].([]any)[1].(map[string]any)
-	if assistant["reasoning_content"] != "the reasoning that must come back" {
-		t.Fatalf("assistant message = %#v", assistant)
-	}
 }

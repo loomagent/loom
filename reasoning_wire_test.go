@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/ark"
@@ -21,25 +22,27 @@ func TestDeclaredNativeEffortsReachProviderUnchanged(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			t.Parallel()
 
-			calls := 0
-			server := newExactEffortServer(t, provider, &calls)
-			defer server.Close()
-			caps := &loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"Exact-Level"}, StructuredOutput: "", ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
-			model, err := newManualEffortModel(provider, server.Client(), caps)
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: "Exact-Level"}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
-			if _, err = model.Chat(t.Context(), req); err != nil {
-				t.Fatal(err)
-			}
-			req.Reasoning.Effort = "exact-level"
-			if _, err = model.Chat(t.Context(), req); err == nil {
-				t.Fatal("undeclared case variant accepted")
-			}
-			if calls != 1 {
-				t.Fatalf("invalid request reached network: %d", calls)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				server := newExactEffortServer(t, provider, &calls)
+				defer server.Close()
+				caps := &loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{"Exact-Level"}, StructuredOutput: "", ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}
+				model, err := newManualEffortModel(provider, server.Client(), caps)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeEnabled, Effort: "Exact-Level"}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}
+				if _, err = model.Chat(t.Context(), req); err != nil {
+					t.Fatal(err)
+				}
+				req.Reasoning.Effort = "exact-level"
+				if _, err = model.Chat(t.Context(), req); err == nil {
+					t.Fatal("undeclared case variant accepted")
+				}
+				if calls != 1 {
+					t.Fatalf("invalid request reached network: %d", calls)
+				}
+			})
 		})
 	}
 }
