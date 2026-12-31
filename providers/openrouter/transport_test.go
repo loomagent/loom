@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/openrouter"
@@ -53,12 +54,13 @@ func TestNameAndCapabilities(t *testing.T) {
 func TestChatMapsResponse(t *testing.T) {
 	t.Parallel()
 
-	m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer test" {
-			t.Errorf("request contract: %s", r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{
+	synctest.Test(t, func(t *testing.T) {
+		m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer test" {
+				t.Errorf("request contract: %s", r.URL.Path)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{
 			"model": "x-ai/grok-4.3",
 			"choices": [{
 				"message": {
@@ -70,40 +72,48 @@ func TestChatMapsResponse(t *testing.T) {
 			}],
 			"usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3, "completion_tokens_details": {"reasoning_tokens": 4}}
 		}`)
-	})
+		})
 
-	out, err := m.Chat(t.Context(), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.Content != "answer" || out.ReasoningContent != "because" {
-		t.Fatalf("content/reasoning = %q/%q", out.Content, out.ReasoningContent)
-	}
-	if out.FinishReason != loom.FinishReasonToolCalls {
-		t.Fatalf("finish reason = %q", out.FinishReason)
-	}
-	if len(out.ToolCalls) != 1 || out.ToolCalls[0].ID != "c1" || out.ToolCalls[0].Name != "lookup" || out.ToolCalls[0].Arguments != `{"q":1}` {
-		t.Fatalf("tool calls = %+v", out.ToolCalls)
-	}
-	if out.Usage.TotalTokens != 3 || out.Usage.ReasoningTokens != 4 || !out.Usage.ReasoningTokensKnown {
-		t.Fatalf("usage = %+v", out.Usage)
-	}
+		out, err := m.Chat(t.Context(), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Content != "answer" || out.ReasoningContent != "because" {
+			t.Fatalf("content/reasoning = %q/%q", out.Content, out.ReasoningContent)
+		}
+		if out.FinishReason != loom.FinishReasonToolCalls {
+			t.Fatalf("finish reason = %q", out.FinishReason)
+		}
+		if len(out.ToolCalls) != 1 || out.ToolCalls[0].ID != "c1" || out.ToolCalls[0].Name != "lookup" || out.ToolCalls[0].Arguments != `{"q":1}` {
+			t.Fatalf("tool calls = %+v", out.ToolCalls)
+		}
+		if out.Usage.TotalTokens != 3 || out.Usage.ReasoningTokens != 4 || !out.Usage.ReasoningTokensKnown {
+			t.Fatalf("usage = %+v", out.Usage)
+		}
+	})
 }
 
 func TestChatRejectsEmptyChoices(t *testing.T) {
 	t.Parallel()
 
-	m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"model":"m","choices":[]}`)
+	synctest.Test(t, func(t *testing.T) {
+		m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"model":"m","choices":[]}`)
+		})
+		if _, err := m.Chat(t.Context(), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}); err == nil {
+			t.Fatal("a response with no choices accepted")
+		}
 	})
-	if _, err := m.Chat(t.Context(), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil}); err == nil {
-		t.Fatal("a response with no choices accepted")
-	}
 }
 
 func TestStreamMapsDeltas(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testStreamMapsDeltas)
+}
+
+func testStreamMapsDeltas(t *testing.T) {
+	t.Helper()
 
 	m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -159,75 +169,83 @@ func TestStreamMapsDeltas(t *testing.T) {
 func TestStreamSurfacesUpstreamError(t *testing.T) {
 	t.Parallel()
 
-	m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		fmt.Fprint(w, `{"error":{"message":"temporarily unavailable"}}`)
-	})
-	stream, err := m.Stream(t.Context(), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
-	if err == nil {
-		if _, recvErr := stream.Recv(); recvErr == nil {
-			t.Fatal("upstream error accepted")
+	synctest.Test(t, func(t *testing.T) {
+		m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"error":{"message":"temporarily unavailable"}}`)
+		})
+		stream, err := m.Stream(t.Context(), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
+		if err == nil {
+			if _, recvErr := stream.Recv(); recvErr == nil {
+				t.Fatal("upstream error accepted")
+			}
 		}
-	}
+	})
 }
 
 func TestTranslateFinishReason(t *testing.T) {
 	t.Parallel()
 
-	for raw, want := range map[string]loom.FinishReason{
-		"stop":           loom.FinishReasonStop,
-		"length":         loom.FinishReasonLength,
-		"tool_calls":     loom.FinishReasonToolCalls,
-		"function_call":  loom.FinishReasonToolCalls,
-		"content_filter": loom.FinishReasonContentFilter,
-		"":               "",
-		"something-else": loom.FinishReasonStop,
-	} {
-		m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"a"},"finish_reason":"`+raw+`"}]}`)
-		})
-		out, err := m.Chat(t.Context(), userRequest())
-		if err != nil {
-			t.Fatalf("finish reason %q: %v", raw, err)
+	synctest.Test(t, func(t *testing.T) {
+		for raw, want := range map[string]loom.FinishReason{
+			"stop":           loom.FinishReasonStop,
+			"length":         loom.FinishReasonLength,
+			"tool_calls":     loom.FinishReasonToolCalls,
+			"function_call":  loom.FinishReasonToolCalls,
+			"content_filter": loom.FinishReasonContentFilter,
+			"":               "",
+			"something-else": loom.FinishReasonStop,
+		} {
+			m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"a"},"finish_reason":"`+raw+`"}]}`)
+			})
+			out, err := m.Chat(t.Context(), userRequest())
+			if err != nil {
+				t.Fatalf("finish reason %q: %v", raw, err)
+			}
+			if out.FinishReason != want {
+				t.Errorf("finish reason %q mapped to %q, want %q", raw, out.FinishReason, want)
+			}
 		}
-		if out.FinishReason != want {
-			t.Errorf("finish reason %q mapped to %q, want %q", raw, out.FinishReason, want)
-		}
-	}
+	})
 }
 
 // The structured reasoning_content field wins over the generic reasoning one.
 func TestChatPrefersReasoningContent(t *testing.T) {
 	t.Parallel()
 
-	m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"model":"m","choices":[{"message":{"content":"a","reasoning":"generic","reasoning_content":"structured"},"finish_reason":"stop"}]}`)
+	synctest.Test(t, func(t *testing.T) {
+		m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"model":"m","choices":[{"message":{"content":"a","reasoning":"generic","reasoning_content":"structured"},"finish_reason":"stop"}]}`)
+		})
+		out, err := m.Chat(t.Context(), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.ReasoningContent != "structured" {
+			t.Fatalf("reasoning = %q, want the structured field", out.ReasoningContent)
+		}
 	})
-	out, err := m.Chat(t.Context(), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.ReasoningContent != "structured" {
-		t.Fatalf("reasoning = %q, want the structured field", out.ReasoningContent)
-	}
 }
 
 // A reasoning field that is not a string is ignored rather than fatal.
 func TestChatIgnoresNonStringReasoning(t *testing.T) {
 	t.Parallel()
 
-	m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"model":"m","choices":[{"message":{"content":"a","reasoning":{"nested":1}},"finish_reason":"stop"}]}`)
+	synctest.Test(t, func(t *testing.T) {
+		m := testModel(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"model":"m","choices":[{"message":{"content":"a","reasoning":{"nested":1}},"finish_reason":"stop"}]}`)
+		})
+		out, err := m.Chat(t.Context(), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.ReasoningContent != "" {
+			t.Fatalf("non-string reasoning produced %q", out.ReasoningContent)
+		}
 	})
-	out, err := m.Chat(t.Context(), loom.ChatRequest{Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}}, Reasoning: loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""}, Tools: nil, ToolChoice: nil, Temperature: nil, TopP: nil, MaxTokens: nil, Stop: nil, ResponseFormat: "", StructuredOutput: nil})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.ReasoningContent != "" {
-		t.Fatalf("non-string reasoning produced %q", out.ReasoningContent)
-	}
 }

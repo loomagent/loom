@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/loomagent/loom"
 	"github.com/loomagent/loom/providers/ark"
@@ -44,7 +45,9 @@ func TestProviderCapabilitiesStayAtConstruction(t *testing.T) {
 			for _, entry := range []string{"chat", "stream"} {
 				t.Run(provider.name+"/"+mutation+"/"+entry, func(t *testing.T) {
 					t.Parallel()
-					checkCapabilitySnapshot(t, provider.newModel, mutation, entry)
+					synctest.Test(t, func(t *testing.T) {
+						checkCapabilitySnapshot(t, provider.newModel, mutation, entry)
+					})
 				})
 			}
 		}

@@ -94,69 +94,73 @@ func readRequest(t *testing.T, r *http.Request) map[string]any {
 func TestChatAndToolHistory(t *testing.T) {
 	t.Parallel()
 
-	m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
-		b := readRequest(t, r)
-		if b["model"] != "glm-5.3" || b["reasoning_effort"] != "low" || b["thinking"].(map[string]any)["type"] != "enabled" {
-			t.Errorf("request: %v", b)
+	synctest.Test(t, func(t *testing.T) {
+		m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
+			b := readRequest(t, r)
+			if b["model"] != "glm-5.3" || b["reasoning_effort"] != "low" || b["thinking"].(map[string]any)["type"] != "enabled" {
+				t.Errorf("request: %v", b)
+			}
+			if _, ok := b["reasoning"]; ok {
+				t.Error("OpenRouter reasoning leaked")
+			}
+			msgs := b["messages"].([]any)
+			assistant := msgs[1].(map[string]any)
+			if assistant["reasoning_content"] != "plan" || msgs[2].(map[string]any)["tool_call_id"] != "call-1" {
+				t.Error("lost reasoning/tool history")
+			}
+			if _, ok := b["stop"].([]any); !ok {
+				t.Error("stop must be an array even for a single item")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"model":"glm-5.3","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"reasoning_content":"next","tool_calls":[{"id":"call-2","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18,"prompt_tokens_details":{"cached_tokens":3}}}`)
+		})
+		req := request()
+		req.Stop = []string{"END"}
+		req.Messages = append(req.Messages, loom.Message{Role: loom.RoleAssistant, ReasoningContent: "plan", ToolCalls: []loom.ToolCall{{ID: "call-1", Name: "lookup", Arguments: "{}"}}, Parts: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}, loom.Message{Role: loom.RoleTool, ToolCallID: "call-1", Parts: []loom.ContentPart{loom.TextPart("found")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""})
+		out, err := m.Chat(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, ok := b["reasoning"]; ok {
-			t.Error("OpenRouter reasoning leaked")
+		if out.ReasoningContent != "next" || len(out.ToolCalls) != 1 || out.ToolCalls[0].ID != "call-2" || out.Usage.CachedTokens != 3 || out.Usage.TotalTokens != 18 || out.Usage.ReasoningTokensKnown {
+			t.Fatalf("response: %+v", out)
 		}
-		msgs := b["messages"].([]any)
-		assistant := msgs[1].(map[string]any)
-		if assistant["reasoning_content"] != "plan" || msgs[2].(map[string]any)["tool_call_id"] != "call-1" {
-			t.Error("lost reasoning/tool history")
-		}
-		if _, ok := b["stop"].([]any); !ok {
-			t.Error("stop must be an array even for a single item")
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"model":"glm-5.3","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"reasoning_content":"next","tool_calls":[{"id":"call-2","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18,"prompt_tokens_details":{"cached_tokens":3}}}`)
 	})
-	req := request()
-	req.Stop = []string{"END"}
-	req.Messages = append(req.Messages, loom.Message{Role: loom.RoleAssistant, ReasoningContent: "plan", ToolCalls: []loom.ToolCall{{ID: "call-1", Name: "lookup", Arguments: "{}"}}, Parts: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}, loom.Message{Role: loom.RoleTool, ToolCallID: "call-1", Parts: []loom.ContentPart{loom.TextPart("found")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: ""})
-	out, err := m.Chat(t.Context(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.ReasoningContent != "next" || len(out.ToolCalls) != 1 || out.ToolCalls[0].ID != "call-2" || out.Usage.CachedTokens != 3 || out.Usage.TotalTokens != 18 || out.Usage.ReasoningTokensKnown {
-		t.Fatalf("response: %+v", out)
-	}
 }
 func TestStreamProtocol(t *testing.T) {
 	t.Parallel()
 
-	m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
-		b := readRequest(t, r)
-		if b["stream"] != true || b["tool_stream"] != true || b["reasoning_effort"] != "low" {
-			t.Errorf("request: %v", b)
+	synctest.Test(t, func(t *testing.T) {
+		m := testModel(t, func(w http.ResponseWriter, r *http.Request) {
+			b := readRequest(t, r)
+			if b["stream"] != true || b["tool_stream"] != true || b["reasoning_effort"] != "low" {
+				t.Errorf("request: %v", b)
+			}
+			if _, ok := b["stream_options"]; ok {
+				t.Error("unsupported stream_options")
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, chunk := range []string{
+				`{"choices":[{"delta":{"reasoning_content":"plan"}}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"lookup","arguments":"{"}},{"index":1,"id":"b","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}`,
+				`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18,"completion_tokens_details":{"reasoning_tokens":4}}}`,
+			} {
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk)
+			}
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		})
+		req := request()
+		req.Tools = []loom.ToolInfo{{Name: "lookup", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}
+		stream, err := m.Stream(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, ok := b["stream_options"]; ok {
-			t.Error("unsupported stream_options")
+		defer func() { _ = stream.Close() }()
+		reasoning, args, usage, finish := drainProtocolStream(t, stream)
+		if reasoning != "plan" || args[0] != "{}" || args[1] != "{}" || usage.ReasoningTokens != 4 || !usage.ReasoningTokensKnown || finish != loom.FinishReasonToolCalls {
+			t.Fatalf("stream: %q %v %+v %s", reasoning, args, usage, finish)
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		for _, chunk := range []string{
-			`{"choices":[{"delta":{"reasoning_content":"plan"}}]}`,
-			`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"lookup","arguments":"{"}},{"index":1,"id":"b","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}`,
-			`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}`,
-			`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18,"completion_tokens_details":{"reasoning_tokens":4}}}`,
-		} {
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", chunk)
-		}
-		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 	})
-	req := request()
-	req.Tools = []loom.ToolInfo{{Name: "lookup", Description: "", Parameters: nil, Billable: false, EndsToolPhase: false}}
-	stream, err := m.Stream(t.Context(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = stream.Close() }()
-	reasoning, args, usage, finish := drainProtocolStream(t, stream)
-	if reasoning != "plan" || args[0] != "{}" || args[1] != "{}" || usage.ReasoningTokens != 4 || !usage.ReasoningTokensKnown || finish != loom.FinishReasonToolCalls {
-		t.Fatalf("stream: %q %v %+v %s", reasoning, args, usage, finish)
-	}
 }
 
 // drainProtocolStream reads stream to EOF and returns the accumulated reasoning,
@@ -209,31 +213,43 @@ func TestStreamFailuresAndNoReplay(t *testing.T) {
 		t.Run(terminal, func(t *testing.T) {
 			t.Parallel()
 
-			var calls atomic.Int32
-			m := testModel(t, partialThenTerminalHandler(&calls, terminal))
-			stream, err := m.Stream(t.Context(), request())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = stream.Close() }()
-			if _, err = stream.Recv(); err != nil {
-				t.Fatal(err)
-			}
-			_, err = stream.Recv()
-			if err == nil || errors.Is(err, io.EOF) {
-				t.Fatalf("expected failure, got %v", err)
-			}
-			if terminal == "sensitive" && !errors.Is(err, loom.ErrSensitiveContentRisk) {
-				t.Fatal(err)
-			}
-			if calls.Load() != 1 {
-				t.Fatalf("replayed partial stream %d times", calls.Load())
-			}
+			synctest.Test(t, func(t *testing.T) {
+				assertStreamFailureNoReplay(t, terminal)
+			})
 		})
+	}
+}
+
+func assertStreamFailureNoReplay(t *testing.T, terminal string) {
+	t.Helper()
+	var calls atomic.Int32
+	m := testModel(t, partialThenTerminalHandler(&calls, terminal))
+	stream, err := m.Stream(t.Context(), request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	if _, err = stream.Recv(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = stream.Recv()
+	if err == nil || errors.Is(err, io.EOF) {
+		t.Fatalf("expected failure, got %v", err)
+	}
+	if terminal == "sensitive" && !errors.Is(err, loom.ErrSensitiveContentRisk) {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("replayed partial stream %d times", calls.Load())
 	}
 }
 func TestControlsAndCapabilities(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testControlsAndCapabilities)
+}
+
+func testControlsAndCapabilities(t *testing.T) {
+	t.Helper()
 
 	var bodies []map[string]any
 	record := func(w http.ResponseWriter, r *http.Request) {
@@ -341,13 +357,15 @@ func TestBusinessErrorsAndSDKRetryDisabled(t *testing.T) {
 func TestCancellation(t *testing.T) {
 	t.Parallel()
 
-	m := testModel(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err := m.Chat(ctx, request())
-	if !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		m := testModel(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := m.Chat(ctx, request())
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestLocalizedCapabilityRejection(t *testing.T) {

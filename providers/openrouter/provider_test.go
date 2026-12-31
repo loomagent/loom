@@ -30,59 +30,68 @@ func TestClassifierTreats503AsTransient(t *testing.T) {
 func TestBuildRequestReasoningModeRequired(t *testing.T) {
 	t.Parallel()
 
-	m, recorder := recordingModel(t, nil)
-	_, err := m.Chat(t.Context(), loom.ChatRequest{
-		Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-		// Reasoning is deliberately omitted
-		Tools:            nil,
-		ToolChoice:       nil,
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		Stop:             nil,
-		Reasoning:        loom.Reasoning{Mode: "", Effort: ""},
-		ResponseFormat:   "",
-		StructuredOutput: nil,
+	synctest.Test(t, func(t *testing.T) {
+		m, recorder := recordingModel(t, nil)
+		_, err := m.Chat(t.Context(), loom.ChatRequest{
+			Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			// Reasoning is deliberately omitted
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			Reasoning:        loom.Reasoning{Mode: "", Effort: ""},
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+		})
+		if recorder.count() != 0 {
+			t.Fatal("a rejected request reached the endpoint")
+		}
+		if err == nil {
+			t.Fatal("a missing Reasoning.Mode must fail")
+		}
+		if !strings.Contains(err.Error(), "is required") {
+			t.Fatalf("error %q does not say the mode is required", err.Error())
+		}
 	})
-	if recorder.count() != 0 {
-		t.Fatal("a rejected request reached the endpoint")
-	}
-	if err == nil {
-		t.Fatal("a missing Reasoning.Mode must fail")
-	}
-	if !strings.Contains(err.Error(), "is required") {
-		t.Fatalf("error %q does not say the mode is required", err.Error())
-	}
 }
 
 func TestBuildRequestRejectsUnknownMessageRole(t *testing.T) {
 	t.Parallel()
 
-	m, recorder := recordingModel(t, nil)
-	_, err := m.Chat(t.Context(), loom.ChatRequest{
-		Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}, {Role: loom.Role("invalid"), Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-		Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
-		Tools:            nil,
-		ToolChoice:       nil,
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		Stop:             nil,
-		ResponseFormat:   "",
-		StructuredOutput: nil,
+	synctest.Test(t, func(t *testing.T) {
+		m, recorder := recordingModel(t, nil)
+		_, err := m.Chat(t.Context(), loom.ChatRequest{
+			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("task")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}, {Role: loom.Role("invalid"), Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			Reasoning:        loom.Reasoning{Mode: loom.ReasoningModeDisabled, Effort: ""},
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+		})
+		if recorder.count() != 0 {
+			t.Fatal("a rejected request reached the endpoint")
+		}
+		if err == nil || !strings.Contains(err.Error(), `unknown role "invalid"`) {
+			t.Fatalf("expected an unknown-role error, got %v", err)
+		}
 	})
-	if recorder.count() != 0 {
-		t.Fatal("a rejected request reached the endpoint")
-	}
-	if err == nil || !strings.Contains(err.Error(), `unknown role "invalid"`) {
-		t.Fatalf("expected an unknown-role error, got %v", err)
-	}
 }
 
 // TestBuildRequestReasoningModeExplicit checks that an explicit enabled or disabled maps
 // onto OpenRouter's single reasoning object, injected through the request ExtraFields.
 func TestBuildRequestReasoningModeExplicit(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testBuildRequestReasoningModeExplicit)
+}
+
+func testBuildRequestReasoningModeExplicit(t *testing.T) {
+	t.Helper()
 
 	m, recorder := recordingModel(t, nil)
 	tests := []struct {
@@ -134,6 +143,11 @@ func TestBuildRequestReasoningModeExplicit(t *testing.T) {
 
 func TestNativeGatewayEffortsAndDisabled(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testNativeGatewayEffortsAndDisabled)
+}
+
+func testNativeGatewayEffortsAndDisabled(t *testing.T) {
+	t.Helper()
 
 	for _, effort := range []loom.ReasoningEffort{"minimal", "xhigh", "max"} {
 		caps := loom.ModelCapabilities{Reasoning: loom.ReasoningSupportToggleable, ReasoningEfforts: []loom.ReasoningEffort{effort}, StructuredOutput: "", ReasoningEffortsUnconfirmed: false, OfficialDefaultReasoningEffort: "", MaxOutputTokens: 0, MaxContextTokens: 0, Vision: false}

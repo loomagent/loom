@@ -36,6 +36,11 @@ func testClient(t *testing.T, handler http.HandlerFunc, options ...unifuncs.Opti
 
 func TestReadMapsDocument(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testReadMapsDocument)
+}
+
+func testReadMapsDocument(t *testing.T) {
+	t.Helper()
 
 	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer secret" {
@@ -51,7 +56,7 @@ func TestReadMapsDocument(t *testing.T) {
 			body["readTimeout"] != float64(60000) {
 			t.Errorf("request = %#v", body)
 		}
-		_, _ = w.Write([]byte("# Report\n\nPublished: May 30, 2025\n\nBody"))
+		_, _ = w.Write([]byte("# Report\n\nPublished: May 30, 1999\n\nBody"))
 	})
 
 	document, err := client.Read(t.Context(), web.ReadRequest{URL: "https://example.com/report"})
@@ -76,15 +81,17 @@ func TestReadMapsDocument(t *testing.T) {
 func TestReadRejectsAnythingButAnAbsoluteURL(t *testing.T) {
 	t.Parallel()
 
-	client := testClient(t, func(http.ResponseWriter, *http.Request) {
-		t.Error("an invalid URL must not reach the endpoint")
-	})
-	for _, target := range []string{"", "   ", "/report", "example.com/report", "ftp://example.com", "https://"} {
-		if _, _, err := client.ReadWithStats(t.Context(), web.ReadRequest{URL: target}); err == nil ||
-			!strings.Contains(err.Error(), "absolute HTTP(S) URL is required") {
-			t.Fatalf("ReadWithStats(%q) error = %v", target, err)
+	synctest.Test(t, func(t *testing.T) {
+		client := testClient(t, func(http.ResponseWriter, *http.Request) {
+			t.Error("an invalid URL must not reach the endpoint")
+		})
+		for _, target := range []string{"", "   ", "/report", "example.com/report", "ftp://example.com", "https://"} {
+			if _, _, err := client.ReadWithStats(t.Context(), web.ReadRequest{URL: target}); err == nil ||
+				!strings.Contains(err.Error(), "absolute HTTP(S) URL is required") {
+				t.Fatalf("ReadWithStats(%q) error = %v", target, err)
+			}
 		}
-	}
+	})
 }
 
 // A refused account cannot be retried into working, so the client gives up after one
@@ -92,26 +99,28 @@ func TestReadRejectsAnythingButAnAbsoluteURL(t *testing.T) {
 func TestReadGivesUpOnAccountFailures(t *testing.T) {
 	t.Parallel()
 
-	attempts := 0
-	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		attempts++
-		w.WriteHeader(http.StatusPaymentRequired)
-		_, _ = w.Write([]byte("insufficient balance"))
-	}, unifuncs.WithMaxRetries(3))
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			attempts++
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte("insufficient balance"))
+		}, unifuncs.WithMaxRetries(3))
 
-	_, stats, err := client.ReadWithStats(t.Context(), web.ReadRequest{URL: "https://example.com"})
-	if _, ok := errors.AsType[unifuncs.HTTPError](err); !ok {
-		t.Fatalf("error = %T %v", err, err)
-	}
-	if !unifuncs.IsAccountFatal(err) {
-		t.Fatal("402 must be account fatal")
-	}
-	if attempts != 1 || stats.Attempts != 1 || stats.MaxRetries != 3 {
-		t.Fatalf("attempts=%d stats=%+v", attempts, stats)
-	}
-	if !strings.Contains(err.Error(), "insufficient balance") {
-		t.Fatalf("error = %v", err)
-	}
+		_, stats, err := client.ReadWithStats(t.Context(), web.ReadRequest{URL: "https://example.com"})
+		if _, ok := errors.AsType[unifuncs.HTTPError](err); !ok {
+			t.Fatalf("error = %T %v", err, err)
+		}
+		if !unifuncs.IsAccountFatal(err) {
+			t.Fatal("402 must be account fatal")
+		}
+		if attempts != 1 || stats.Attempts != 1 || stats.MaxRetries != 3 {
+			t.Fatalf("attempts=%d stats=%+v", attempts, stats)
+		}
+		if !strings.Contains(err.Error(), "insufficient balance") {
+			t.Fatalf("error = %v", err)
+		}
+	})
 }
 
 // A 5xx is retried, and the wait before each try is the backoff, which doubles.
@@ -371,17 +380,19 @@ func TestBackoffClampsInsteadOfOverflowing(t *testing.T) {
 func TestReadNormalizesInvalidUTF8ForStrictJSON(t *testing.T) {
 	t.Parallel()
 
-	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("  # Title\nbody\xffend  "))
+	synctest.Test(t, func(t *testing.T) {
+		client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("  # Title\nbody\xffend  "))
+		})
+		doc, err := client.Read(t.Context(), web.ReadRequest{URL: "https://example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Markdown != "# Title\nbody\uFFFDend" {
+			t.Fatalf("markdown = %q", doc.Markdown)
+		}
+		if _, marshalErr := jsonv2.Marshal(doc); marshalErr != nil {
+			t.Fatalf("strict jsonv2.Marshal failed: %v", marshalErr)
+		}
 	})
-	doc, err := client.Read(t.Context(), web.ReadRequest{URL: "https://example.com"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if doc.Markdown != "# Title\nbody\uFFFDend" {
-		t.Fatalf("markdown = %q", doc.Markdown)
-	}
-	if _, marshalErr := jsonv2.Marshal(doc); marshalErr != nil {
-		t.Fatalf("strict jsonv2.Marshal failed: %v", marshalErr)
-	}
 }

@@ -38,29 +38,31 @@ func TestClassifierTreats503AsTransientAndReadsRetryAfter(t *testing.T) {
 func TestBuildRequestReasoningModeRequired(t *testing.T) {
 	t.Parallel()
 
-	m, recorder := recordingModel(t, "deepseek-chat")
-	_, err := m.Chat(t.Context(), loom.ChatRequest{
-		Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-		// Reasoning is deliberately omitted
-		Tools:            nil,
-		ToolChoice:       nil,
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		Stop:             nil,
-		Reasoning:        loom.Reasoning{Mode: "", Effort: ""},
-		ResponseFormat:   "",
-		StructuredOutput: nil,
+	synctest.Test(t, func(t *testing.T) {
+		m, recorder := recordingModel(t, "deepseek-chat")
+		_, err := m.Chat(t.Context(), loom.ChatRequest{
+			Messages: []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+			// Reasoning is deliberately omitted
+			Tools:            nil,
+			ToolChoice:       nil,
+			Temperature:      nil,
+			TopP:             nil,
+			MaxTokens:        nil,
+			Stop:             nil,
+			Reasoning:        loom.Reasoning{Mode: "", Effort: ""},
+			ResponseFormat:   "",
+			StructuredOutput: nil,
+		})
+		if err == nil {
+			t.Fatal("a missing Reasoning.Mode must fail")
+		}
+		if !strings.Contains(err.Error(), "is required") {
+			t.Fatalf("error %q does not say the mode is required", err.Error())
+		}
+		if recorder.count() != 0 {
+			t.Fatalf("a rejected request reached the endpoint %d times", recorder.count())
+		}
 	})
-	if err == nil {
-		t.Fatal("a missing Reasoning.Mode must fail")
-	}
-	if !strings.Contains(err.Error(), "is required") {
-		t.Fatalf("error %q does not say the mode is required", err.Error())
-	}
-	if recorder.count() != 0 {
-		t.Fatalf("a rejected request reached the endpoint %d times", recorder.count())
-	}
 }
 
 // TestBuildRequestReasoningModeExplicit checks that an explicit enabled or disabled puts
@@ -68,40 +70,42 @@ func TestBuildRequestReasoningModeRequired(t *testing.T) {
 func TestBuildRequestReasoningModeExplicit(t *testing.T) {
 	t.Parallel()
 
-	m, recorder := recordingModel(t, "deepseek-chat")
-	for _, mode := range []loom.ReasoningMode{loom.ReasoningModeEnabled, loom.ReasoningModeDisabled} {
-		_, err := m.Chat(t.Context(), loom.ChatRequest{
-			Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
-			Reasoning:        loom.Reasoning{Mode: mode, Effort: ""},
-			Tools:            nil,
-			ToolChoice:       nil,
-			Temperature:      nil,
-			TopP:             nil,
-			MaxTokens:        nil,
-			Stop:             nil,
-			ResponseFormat:   "",
-			StructuredOutput: nil,
-		})
-		if err != nil {
-			t.Fatalf("mode=%s Chat: %v", mode, err)
+	synctest.Test(t, func(t *testing.T) {
+		m, recorder := recordingModel(t, "deepseek-chat")
+		for _, mode := range []loom.ReasoningMode{loom.ReasoningModeEnabled, loom.ReasoningModeDisabled} {
+			_, err := m.Chat(t.Context(), loom.ChatRequest{
+				Messages:         []loom.Message{{Role: loom.RoleUser, Parts: []loom.ContentPart{loom.TextPart("hi")}, ReasoningContent: "", ToolCalls: nil, ReasoningDetails: nil, Name: "", ToolCallID: ""}},
+				Reasoning:        loom.Reasoning{Mode: mode, Effort: ""},
+				Tools:            nil,
+				ToolChoice:       nil,
+				Temperature:      nil,
+				TopP:             nil,
+				MaxTokens:        nil,
+				Stop:             nil,
+				ResponseFormat:   "",
+				StructuredOutput: nil,
+			})
+			if err != nil {
+				t.Fatalf("mode=%s Chat: %v", mode, err)
+			}
+			data, err := jsonv2.Marshal(recorder.last(t))
+			if err != nil {
+				t.Fatalf("mode=%s marshal: %v", mode, err)
+			}
+			var body struct {
+				Thinking *struct {
+					Type string `json:"type"`
+				} `json:"thinking"`
+			}
+			if unmarshalErr := jsonv2.Unmarshal(data, &body); unmarshalErr != nil {
+				t.Fatalf("mode=%s unmarshal: %v", mode, unmarshalErr)
+			}
+			if body.Thinking == nil {
+				t.Fatalf("mode=%s expected an explicit thinking field, it is missing: %s", mode, data)
+			}
+			if body.Thinking.Type != string(mode) {
+				t.Fatalf("mode=%s thinking.type = %q", mode, body.Thinking.Type)
+			}
 		}
-		data, err := jsonv2.Marshal(recorder.last(t))
-		if err != nil {
-			t.Fatalf("mode=%s marshal: %v", mode, err)
-		}
-		var body struct {
-			Thinking *struct {
-				Type string `json:"type"`
-			} `json:"thinking"`
-		}
-		if unmarshalErr := jsonv2.Unmarshal(data, &body); unmarshalErr != nil {
-			t.Fatalf("mode=%s unmarshal: %v", mode, unmarshalErr)
-		}
-		if body.Thinking == nil {
-			t.Fatalf("mode=%s expected an explicit thinking field, it is missing: %s", mode, data)
-		}
-		if body.Thinking.Type != string(mode) {
-			t.Fatalf("mode=%s thinking.type = %q", mode, body.Thinking.Type)
-		}
-	}
+	})
 }
